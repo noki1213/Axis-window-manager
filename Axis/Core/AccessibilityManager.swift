@@ -64,35 +64,6 @@ class AccessibilityManager: ObservableObject {
         }
     }
     
-    // MARK: - Window Access
-
-    /// Get the windows of the application with the given PID (an app that can't be read is
-    /// reported as having no windows)
-    func getWindows(forPID pid: pid_t) -> [WindowInfo] {
-        guard isAccessibilityEnabled, let app = NSRunningApplication(processIdentifier: pid) else {
-            return []
-        }
-        let perfStart = CFAbsoluteTimeGetCurrent()
-        defer {
-            let perfElapsed = CFAbsoluteTimeGetCurrent() - perfStart
-            // Only log entries over 10ms, to pin down which app is slow
-            if PerfLog.enabled && perfElapsed >= 0.010 {
-                PerfLog.logf("AX.getWindows(%@): %.1fms", app.localizedName ?? "?", perfElapsed * 1000)
-            }
-        }
-
-        let axApp = AXUIElementCreateApplication(pid)
-        // Set a timeout so the main thread doesn't block on a slow-responding app
-        AXUIElementSetMessagingTimeout(axApp, 0.3)
-
-        var windowsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-              let axWindows = windowsRef as? [AXUIElement] else {
-            return []
-        }
-        return axWindows.compactMap { WindowInfo(axElement: $0, app: app) }
-    }
-
     // MARK: - Focused window
 
     /// Where the focused window is read off the main thread.
@@ -261,6 +232,46 @@ class AccessibilityManager: ObservableObject {
                 MainActor.assumeIsolated {
                     Self.logBackgroundRead("windowIDs", site, elapsed: elapsed)
                     completion(ids)
+                }
+            }
+        }
+    }
+
+    /// Reads the facts of one window of an app off the main thread, finding it in the list of
+    /// windows the app hands out (nil when it is not there, or the app can't be read).
+    /// `completion` runs on the main thread, always after this call has returned.
+    func readWindow(_ id: CGWindowID, ofPID pid: pid_t, _ site: String, completion: @escaping (WindowInfo?) -> Void) {
+        guard isAccessibilityEnabled, let app = NSRunningApplication(processIdentifier: pid) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        (pid == OwnWindows.pid ? DispatchQueue.main : Self.readQueue).async {
+            let start = CFAbsoluteTimeGetCurrent()
+            let facts = WindowAXFacts.read(window: id, ofPID: pid)
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.logBackgroundRead("window", site, elapsed: elapsed)
+                    completion(facts.map { WindowInfo(axFacts: $0, app: app) })
+                }
+            }
+        }
+    }
+
+    /// Reads off the main thread whether a window holds keyboard focus within its own app.
+    /// It changes on every click, with nothing about the window list changing along with it, so
+    /// it is asked each time. A panel that can never become key reads false at all times.
+    /// `completion` runs on the main thread, always after this call has returned.
+    func readIsFocusedInApp(_ window: WindowInfo, _ site: String, completion: @escaping (Bool) -> Void) {
+        let box = WindowElementBox(element: window.axElement)
+        (window.app.processIdentifier == OwnWindows.pid ? DispatchQueue.main : Self.readQueue).async {
+            let start = CFAbsoluteTimeGetCurrent()
+            let isFocused = WindowAXFacts.bool(of: box.element, kAXFocusedAttribute) ?? false
+            let elapsed = CFAbsoluteTimeGetCurrent() - start
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Self.logBackgroundRead("focusedInApp", site, elapsed: elapsed)
+                    completion(isFocused)
                 }
             }
         }

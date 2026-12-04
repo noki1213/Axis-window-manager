@@ -101,6 +101,17 @@ let readOrderingTests: [TestCase] = [
 		gate.pointerMoved()
 		expectEqual(gate.readFinished(ticket), .drop)
 	},
+	TestCase("a read belongs to where the pointer rests until the pointer moves") {
+		var gate = HoverReadGate()
+		gate.pointerMoved()
+		guard let ticket = gate.pointerRested() else { return fail("no read started") }
+		expect(gate.isCurrent(ticket), "not current right after it started")
+		gate.pointerMoved()
+		expect(!gate.isCurrent(ticket), "current after the pointer moved")
+		expect(gate.pointerRested() == nil, "a second read started")
+		expect(!gate.isCurrent(ticket), "current after the pointer rested elsewhere")
+		expectEqual(gate.readFinished(ticket), .startOver)
+	},
 	TestCase("only one read is under way at a time") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()

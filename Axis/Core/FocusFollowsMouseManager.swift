@@ -132,14 +132,31 @@ class FocusFollowsMouseManager: ObservableObject {
 		return false
 	}
 
-	/// The pointer came to rest: read which window has focus, then focus the one under the pointer.
-	/// The read asks the frontmost app, which can be slow to answer, so it runs off the main thread
+	/// What the hit test found under the pointer.
+	private enum Hit {
+		/// A tracked window: it is known without asking its app
+		case known(WindowInfo)
+		/// A window the tracking does not know: its app is asked for it
+		case unknown(id: CGWindowID, pid: pid_t)
+	}
+
+	/// The window a hover may focus, with what was read on the way to it.
+	private struct HoverTarget {
+		let window: WindowInfo
+		/// The window that had focus when the hover started
+		let focusedID: CGWindowID?
+		let mouseLocation: CGPoint
+	}
+
+	/// The pointer came to rest: find the window under it and focus it. What that takes from other
+	/// apps (which window has focus, a window the tracking does not know, whether a panel holds
+	/// the keyboard) is read off the main thread, since an app can be slow to answer
 	private func focusWindowUnderMouse() {
 		guard !isHoverSuspended() else { return }
 
-		// One read at a time; a rest that comes during it is served when it is back
+		// One hover at a time; a rest that comes while it reads is served when it is done
 		guard let ticket = readGate.pointerRested() else { return }
-		AccessibilityManager.shared.readFocusedWindowID("FFM") { [weak self] read in
+		findHoverTarget(ticket) { [weak self] target in
 			guard let self else { return }
 			switch self.readGate.readFinished(ticket) {
 			case .startOver:
@@ -147,38 +164,105 @@ class FocusFollowsMouseManager: ObservableObject {
 			case .drop:
 				break
 			case .proceed:
-				guard self.isEnabled else { return }
-				var focusedID: CGWindowID?
-				if case .window(let id) = read {
-					focusedID = id
+				if let target {
+					self.focus(target)
 				}
-				self.focusWindowUnderMouse(focusedID: focusedID)
 			}
 		}
 	}
 
-	/// - Parameter focusedID: the window that has focus, as just read
-	private func focusWindowUnderMouse(focusedID: CGWindowID?) {
-		let perfOverallStart = CFAbsoluteTimeGetCurrent()
+	/// Find the window under the pointer that hover focus may go to. `completion` runs exactly
+	/// once, on the main thread, with nil when there is none
+	private func findHoverTarget(_ ticket: Int, completion: @escaping (HoverTarget?) -> Void) {
+		AccessibilityManager.shared.readFocusedWindowID("FFM") { [weak self] read in
+			// The read took a moment: the pointer may have moved on, and a workspace switch, gap mode
+			// or Mission Control may have begun
+			guard let self, self.isEnabled, self.readGate.isCurrent(ticket), !self.isHoverSuspended() else {
+				completion(nil)
+				return
+			}
+			var focusedID: CGWindowID?
+			if case .window(let id) = read {
+				focusedID = id
+			}
+
+			// --- Identify the window directly under the mouse ---
+
+			let mouseLocation = NSEvent.mouseLocation
+			guard let hit = self.topmostWindowAt(mouseLocation, focusedID: focusedID) else {
+				self.logSkipReason(self.hitTestSkipReason ?? "no hit")
+				completion(nil)
+				return
+			}
+			self.resolve(hit) { window in
+				completion(window.map { HoverTarget(window: $0, focusedID: focusedID, mouseLocation: mouseLocation) })
+			}
+		}
+	}
+
+	/// Turn what the hit test found into the window hover focus may go to. `completion` runs
+	/// exactly once, on the main thread, with nil when focus stays where it is
+	private func resolve(_ hit: Hit, completion: @escaping (WindowInfo?) -> Void) {
+		switch hit {
+		case .known(let window):
+			rejectPassivePanel(window, completion: completion)
+
+		case .unknown(let id, let pid):
+			// Not in its app's window list means it's a panel outside AX management (e.g. a CleanShot X
+			// preview), so the hover ends here without searching further back. Silencing
+			// focus-follows-mouse while the mouse is over it is correct, and searching further back
+			// would let focus jump to the tile underneath
+			AccessibilityManager.shared.readWindow(id, ofPID: pid, "FFM") { [weak self] window in
+				guard let self, let window else {
+					self?.logSkipReason("no hit")
+					completion(nil)
+					return
+				}
+				self.rejectPassivePanel(window, completion: completion)
+			}
+		}
+	}
+
+	/// Hand `window` on unless it is a panel that cannot take keyboard focus.
+	/// A background app's HUD/toast panel (non-activating, so it can never become the focused window)
+	/// must not be focused: activating its app only makes focus fetching fail until the user
+	/// clicks elsewhere, and the border disappears meanwhile.
+	/// The hover stays silent while the mouse is on it, the same as for a panel outside AX management.
+	/// Passing through to the tile beneath instead would take focus off a panel the mouse is
+	/// sitting on, and a non-activating panel never gets it back: clicking one doesn't front its
+	/// app, so the next mouse move takes focus straight back to the tile and the panel can no
+	/// longer be used at all
+	private func rejectPassivePanel(_ window: WindowInfo, completion: @escaping (WindowInfo?) -> Void) {
+		guard Self.looksLikePanel(window) else {
+			completion(window)
+			return
+		}
+		// A panel that holds focus has already proved it can take it, so it counts as focusable
+		// whatever its subrole says
+		AccessibilityManager.shared.readIsFocusedInApp(window, "FFM") { [weak self] isFocused in
+			if !isFocused, PerfLog.enabled {
+				self?.logSkipReason("non-focusable panel under the mouse \(PerfLog.describe(window))")
+			}
+			completion(isFocused ? window : nil)
+		}
+	}
+
+	/// Focus the window a hover found and bring it to the front
+	private func focus(_ target: HoverTarget) {
+		let perfStart = CFAbsoluteTimeGetCurrent()
 		defer {
 			if PerfLog.enabled {
-				let elapsed = CFAbsoluteTimeGetCurrent() - perfOverallStart
+				let elapsed = CFAbsoluteTimeGetCurrent() - perfStart
 				if elapsed >= 0.005 {
-					PerfLog.logf("FFM.focusWindowUnderMouse total: %.1fms", elapsed * 1000)
+					PerfLog.logf("FFM.focus: %.1fms", elapsed * 1000)
 				}
 			}
 		}
 
-		// The read took a moment: a workspace switch, gap mode or Mission Control may have begun
+		// The reads took a moment: a workspace switch, gap mode or Mission Control may have begun
 		guard !isHoverSuspended() else { return }
 
-		// --- Identify the window directly under the mouse ---
-
-		let mouseLocation = NSEvent.mouseLocation
-		guard let window = topmostWindowAt(mouseLocation, focusedID: focusedID) else {
-			logSkipReason(hitTestSkipReason ?? "no hit")
-			return
-		}
+		let window = target.window
 
 		// Excludes Axis's own windows (border overlay, palette) other than the laid-out ones (settings screen)
 		guard window.app.processIdentifier != OwnWindows.pid || OwnWindows.shared.ids.contains(window.id) else {
@@ -194,7 +278,7 @@ class FocusFollowsMouseManager: ObservableObject {
 		}
 
 		// Do nothing if the window is already focused
-		if focusedID == window.id {
+		if target.focusedID == window.id {
 			logSkipReason("already focused")
 			return
 		}
@@ -213,7 +297,7 @@ class FocusFollowsMouseManager: ObservableObject {
 		// Without this, a floating window gets buried just from the mouse passing over a tile, and
 		// After this, hovering can no longer reach the floating window
 		if TrackingCoordinator.shared.state.placement(window.id) == .tiled,
-		   let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) {
+		   let screen = NSScreen.screens.first(where: { $0.frame.contains(target.mouseLocation) }) {
 			PerfLog.measure("FFM.raiseFloatingWindows", threshold: 0.005) {
 				TilingEngine.shared.raiseFloatingWindows(on: screen)
 			}
@@ -246,8 +330,8 @@ class FocusFollowsMouseManager: ObservableObject {
 
 	/// Return the frontmost window at the given coordinates (screen coordinates, bottom-left origin)
 	/// Hit-testing frames in app order can't pick the frontmost window when a floating window overlaps a tile.
-	/// Here, after identifying the window ID via CGWindowList (Z-order: front to back),
-	/// Mapping it to WindowInfo ensures it always picks the visible window directly under the mouse.
+	/// Here, identifying the window ID via CGWindowList (Z-order: front to back)
+	/// ensures it always picks the visible window directly under the mouse.
 	///
 	/// A "genuine floating window" like a CleanShot X screenshot preview
 	/// It appears as a floating-level NSPanel rather than the normal layer (layer == 0).
@@ -259,7 +343,7 @@ class FocusFollowsMouseManager: ObservableObject {
 	/// so the result is nil whatever layer it sits on. A panel above menu-bar level that holds
 	/// the keyboard would otherwise be skipped by the layer bound, and the window behind it
 	/// would take focus every time the pointer moves on the panel.
-	private func topmostWindowAt(_ point: CGPoint, focusedID: CGWindowID?) -> WindowInfo? {
+	private func topmostWindowAt(_ point: CGPoint, focusedID: CGWindowID?) -> Hit? {
 		hitTestSkipReason = nil
 		return PerfLog.measure("FFM.topmostWindowAt", threshold: 0.005) {
 			// CGWindowList uses a top-left origin, so convert it
@@ -319,49 +403,27 @@ class FocusFollowsMouseManager: ObservableObject {
 				if let bundleId = bundleIdentifier(forPID: pid),
 				   AccessibilityManager.transientOverlayBundleIds.contains(bundleId) { continue }
 
-				// Map it to the AX WindowInfo.
-				// Unmatched means it's a panel outside AX management (e.g. a CleanShot X preview), so
-				// Return nil without searching further back. Silencing focus-follows-mouse while the mouse is over it is correct, and
-				// Searching further back here would let focus jump to the tile underneath
 				// A tracked window is already known: its app is not asked, so an app that is busy
-				// does not hold up the main thread just because the pointer came to rest on it
-				let known = TrackingCoordinator.shared.windowInfo(windowID)
-				let found = known ?? PerfLog.measure("FFM.topmostWindowAt/getWindowsForPID", threshold: 0.005) {
-					AccessibilityManager.shared.getWindows(forPID: pid).first(where: { $0.id == windowID })
+				// does not hold up the hover just because the pointer came to rest on it. Any
+				// other window is looked up in its app's window list
+				if let known = TrackingCoordinator.shared.windowInfo(windowID) {
+					return .known(known)
 				}
-				guard let window = found else { return nil }
-
-				// A background app's HUD/toast panel (non-activating, so it can never become the focused window)
-				// must not be focused: activating its app only makes focus fetching fail until the user
-				// clicks elsewhere, and the border disappears meanwhile.
-				// Stay silent while the mouse is on it, the same as for a panel outside AX management above.
-				// Passing through to the tile beneath instead would take focus off a panel the mouse is
-				// sitting on, and a non-activating panel never gets it back: clicking one doesn't front its
-				// app, so the next mouse move takes focus straight back to the tile and the panel can no
-				// longer be used at all
-				if Self.isNonFocusablePanel(window) {
-					if PerfLog.enabled {
-						hitTestSkipReason = "non-focusable panel under the mouse \(PerfLog.describe(window))"
-					}
-					return nil
-				}
-
-				return window
+				return .unknown(id: windowID, pid: pid)
 			}
 			return nil
 		}
 	}
 
-	/// A window that cannot take keyboard focus: not a standard window, not a dialog, without a close
-	/// button, and not holding focus in its own app right now.
+	/// A window that may be unable to take keyboard focus: not a standard window, not a dialog,
+	/// without a close button.
 	/// Borderless NSPanels report AXSystemDialog / AXFloatingWindow / AXUnknown here, so the subrole alone
-	/// cannot tell a passive HUD from a panel the user types into (a launcher, a file picker). A panel that
-	/// holds focus has already proved it can take it, so it counts as focusable whatever its subrole says
-	private static func isNonFocusablePanel(_ window: WindowInfo) -> Bool {
+	/// cannot tell a passive HUD from a panel the user types into (a launcher, a file picker); whether
+	/// it holds focus in its own app right now tells them apart
+	private static func looksLikePanel(_ window: WindowInfo) -> Bool {
 		if window.subrole == kAXStandardWindowSubrole as String { return false }
 		if window.subrole == kAXDialogSubrole as String { return false }
 		if window.hasCloseButton { return false }
-		// Asks the window's app, on the main thread
-		return !PerfLog.measure("FFM.isFocusedInApp", threshold: 0.005) { window.isFocusedInApp }
+		return true
 	}
 }

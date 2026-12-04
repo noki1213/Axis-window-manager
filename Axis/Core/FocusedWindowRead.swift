@@ -53,6 +53,28 @@ nonisolated struct WindowAXFacts: @unchecked Sendable {
 			hasCloseButton: hasCloseButton)
 	}
 
+	/// Reads the facts of the window `id` of an app, found in the list of windows the app hands
+	/// out; nil when the app does not list the window or can't be read.
+	static func read(window id: CGWindowID, ofPID pid: pid_t) -> WindowAXFacts? {
+		let axApp = AXUIElementCreateApplication(pid)
+		// A timeout, so the caller doesn't wait long for a slow-responding app
+		AXUIElementSetMessagingTimeout(axApp, 0.3)
+
+		var windowsRef: CFTypeRef?
+		guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+		      let axWindows = windowsRef as? [AXUIElement] else {
+			return nil
+		}
+		for element in axWindows {
+			AXUIElementSetMessagingTimeout(element, 0.3)
+			let (number, result) = ElementCache.windowNumber(of: element)
+			if result == .success, number == id {
+				return read(element, knownID: id)
+			}
+		}
+		return nil
+	}
+
 	static func string(of element: AXUIElement, _ attribute: String) -> String? {
 		var value: CFTypeRef?
 		let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)

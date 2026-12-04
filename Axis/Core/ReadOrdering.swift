@@ -84,6 +84,11 @@ nonisolated struct HoverReadGate {
 		return moveCount
 	}
 
+	/// Whether the pointer still rests where the read started with `ticket` began.
+	func isCurrent(_ ticket: Int) -> Bool {
+		ticket == moveCount
+	}
+
 	/// The read started with `ticket` is back.
 	mutating func readFinished(_ ticket: Int) -> Answer {
 		isReading = false
