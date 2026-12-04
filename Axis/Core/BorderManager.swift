@@ -20,8 +20,9 @@ class BorderManager: ObservableObject {
 
     /// A request to put the border on the focused window.
     private enum UpdateRequest: Equatable {
-        /// Put it there now (at `explicitTarget` instead of the window's own frame, when given).
-        case update(explicitTarget: CGRect?)
+        /// Put it there now (at the requested frame instead of the window's own, when one is given
+        /// and the focused window is the one it was worked out for).
+        case update(requested: BorderRules.RequestedFrame?)
         /// Put it there once focus has reached `windowID` (see `updateBorderExpecting`).
         case expecting(windowID: CGWindowID, retryCount: Int)
     }
@@ -103,7 +104,7 @@ class BorderManager: ObservableObject {
     
     /// Ask for the border to be put on the focused window
     private func scheduleUpdateBorder() {
-        enqueue(.update(explicitTarget: nil))
+        enqueue(.update(requested: nil))
     }
 
     private func enqueue(_ request: UpdateRequest) {
@@ -133,8 +134,8 @@ class BorderManager: ObservableObject {
 
     private func finish(_ request: UpdateRequest, with read: AccessibilityManager.FocusedWindowRead) {
         switch request {
-        case .update(let explicitTarget):
-            applyUpdate(read, explicitTarget: explicitTarget)
+        case .update(let requested):
+            applyUpdate(read, requested: requested)
 
         case .expecting(let windowID, let retryCount):
             // An app that does not answer is not asked again: the update below keeps the border where
@@ -146,7 +147,7 @@ class BorderManager: ObservableObject {
                 }
                 return
             }
-            applyUpdate(read, explicitTarget: nil)
+            applyUpdate(read, requested: nil)
         }
     }
 
@@ -183,14 +184,19 @@ class BorderManager: ObservableObject {
     }
 
     /// Put the border on the focused window, once that has been read (hide it when there is none)
-    /// - Parameter explicitTarget: the frame to put it at instead of the window's own, for a window
-    ///   that is on its way there
-    func updateBorder(withExplicitTarget explicitTarget: CGRect? = nil) {
-        enqueue(.update(explicitTarget: explicitTarget))
+    func updateBorder() {
+        enqueue(.update(requested: nil))
+    }
+
+    /// Put the border on the focused window at `explicitTarget` instead of its own frame: the
+    /// window is on its way there. The frame is worked out for `windowID`; when the read finds
+    /// another window focused, that one gets the border at its own frame.
+    func updateBorder(withExplicitTarget explicitTarget: CGRect, of windowID: CGWindowID) {
+        enqueue(.update(requested: BorderRules.RequestedFrame(window: windowID, frame: explicitTarget)))
     }
 
     /// Put the border where a read of the focused window says
-    private func applyUpdate(_ read: AccessibilityManager.FocusedWindowRead, explicitTarget: CGRect?) {
+    private func applyUpdate(_ read: AccessibilityManager.FocusedWindowRead, requested: BorderRules.RequestedFrame?) {
         // Don't show the border while Mission Control is active
         if isInMissionControl {
             return
@@ -234,7 +240,7 @@ class BorderManager: ObservableObject {
         }
         
         let windowChanged = (currentWindowID != focusedWindow.id)
-        let rawFrame = explicitTarget ?? focusedWindow.frame
+        let rawFrame = BorderRules.frame(forFocused: focusedWindow.id, ownFrame: focusedWindow.frame, requested: requested)
         let targetRect = calculateBorderRect(for: rawFrame)
         if windowChanged || borderWindow?.isVisible != true {
             PerfLog.event("border: show on \(PerfLog.describe(focusedWindow)) at \(Self.describe(rawFrame))")

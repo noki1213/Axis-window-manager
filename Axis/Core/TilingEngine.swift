@@ -210,6 +210,7 @@ class TilingEngine: ObservableObject {
         // Axis takes focus only when no other window was raised: focusing another app's window
         // retries until it holds, and would fight Axis's activation
         if needsActivation.isEmpty, needsFocus.isEmpty, let window = buriedOwnWindows.last {
+            FocusMoves.note()
             NSApp.activate(ignoringOtherApps: true)
             window.makeKey()
         }
@@ -506,7 +507,7 @@ class TilingEngine: ObservableObject {
     /// Start the border's slide toward the focused window's new slot right away
     private func moveBorderToSlot(of windowID: CGWindowID?) {
         guard let windowID, let target = coordinator.state.expectedFrame(windowID) else { return }
-        BorderManager.shared.updateBorder(withExplicitTarget: target)
+        BorderManager.shared.updateBorder(withExplicitTarget: target, of: windowID)
     }
     
     /// Get the screen the window belongs to

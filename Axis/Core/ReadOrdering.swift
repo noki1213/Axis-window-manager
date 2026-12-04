@@ -53,50 +53,64 @@ nonisolated struct SerialRequests<Request: Equatable> {
 }
 
 /// One read of the focused window at a time for hover focus. The pointer goes on moving while a
-/// read is under way: an answer counts only for the place the pointer still rests at.
+/// read is under way, and focus can be moved by other means (a key, a command): an answer counts
+/// only for the place the pointer still rests at, and only while nothing else moved focus since
+/// the pointer came to rest there. A focus move that came after the rest is the later wish.
+///
+/// `focusMoves` is the count of focus moves Axis made itself, as it stands at the call.
 nonisolated struct HoverReadGate {
 	enum Answer: Equatable {
-		/// The pointer has not moved since the read started: focus the window under it.
+		/// The pointer has not moved and focus was not moved since the read started: focus the
+		/// window under the pointer.
 		case proceed
 		/// The pointer came to rest again during the read: read again for where it rests now.
 		case startOver
-		/// The pointer moved on and has not come to rest yet: its next rest brings the next read.
+		/// The answer is for a situation that is over: the pointer moved on and has not come to
+		/// rest yet (its next rest brings the next read), or focus was moved since the rest.
 		case drop
+	}
+
+	/// Stands for one hover: where the pointer rested and what had moved focus by then.
+	struct Ticket: Equatable {
+		fileprivate let moveCount: Int
+		fileprivate let focusMoves: Int
 	}
 
 	private var moveCount = 0
 	private(set) var isReading = false
-	private var restedDuringRead = false
+	/// The count of focus moves when the pointer came to rest again during the read.
+	private var restedDuringReadAt: Int?
 
 	mutating func pointerMoved() {
 		moveCount += 1
-		restedDuringRead = false
+		restedDuringReadAt = nil
 	}
 
 	/// The pointer came to rest. Returns the ticket of the read to start now, or nil while a read
 	/// is under way (its answer then says to start over).
-	mutating func pointerRested() -> Int? {
+	mutating func pointerRested(focusMoves: Int) -> Ticket? {
 		guard !isReading else {
-			restedDuringRead = true
+			restedDuringReadAt = focusMoves
 			return nil
 		}
 		isReading = true
-		return moveCount
+		return Ticket(moveCount: moveCount, focusMoves: focusMoves)
 	}
 
-	/// Whether the pointer still rests where the read started with `ticket` began.
-	func isCurrent(_ ticket: Int) -> Bool {
-		ticket == moveCount
+	/// Whether the hover of `ticket` still stands: the pointer rests where it did, and focus was
+	/// not moved since.
+	func isCurrent(_ ticket: Ticket, focusMoves: Int) -> Bool {
+		ticket.moveCount == moveCount && ticket.focusMoves == focusMoves
 	}
 
 	/// The read started with `ticket` is back.
-	mutating func readFinished(_ ticket: Int) -> Answer {
+	mutating func readFinished(_ ticket: Ticket, focusMoves: Int) -> Answer {
 		isReading = false
-		if restedDuringRead {
-			restedDuringRead = false
-			return .startOver
+		if let restedAt = restedDuringReadAt {
+			restedDuringReadAt = nil
+			return restedAt == focusMoves ? .startOver : .drop
 		}
-		return ticket == moveCount ? .proceed : .drop
+		return isCurrent(ticket, focusMoves: focusMoves) ? .proceed : .drop
 	}
 }
 
@@ -110,6 +124,21 @@ nonisolated enum BorderRules {
 	/// asked again: every read of it takes the whole timeout.
 	static func waitsForFocus(focused: CGWindowID?, expected: CGWindowID, retryCount: Int, appAnswered: Bool) -> Bool {
 		focused != expected && retryCount < expectationRetries && appAnswered
+	}
+
+	/// A frame asked for the border ahead of its window: the slot the window is on its way to.
+	struct RequestedFrame: Equatable {
+		/// The window the frame was worked out for.
+		let window: CGWindowID
+		let frame: CGRect
+	}
+
+	/// The frame to put the border at on the focused window. A requested frame holds only for
+	/// the window it was worked out for: by the time the focused window is read, focus can be on
+	/// another one, which gets the border at its own frame.
+	static func frame(forFocused focused: CGWindowID, ownFrame: CGRect, requested: RequestedFrame?) -> CGRect {
+		guard let requested, requested.window == focused else { return ownFrame }
+		return requested.frame
 	}
 
 	enum FrameCorrection: Equatable {

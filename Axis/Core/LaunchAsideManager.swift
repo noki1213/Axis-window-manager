@@ -68,6 +68,7 @@ final class LaunchAsideManager {
 		guard let previousApp, !previousApp.isTerminated,
 		      NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
 		else { return }
+		FocusMoves.note()
 		NSApp.yieldActivation(to: previousApp)
 		previousApp.activate()
 	}

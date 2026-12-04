@@ -2,11 +2,11 @@
 //  FocusedWindowRead.swift
 //  Axis
 //
-//  The Accessibility calls that find the focused window, callable from any thread. An app that
-//  is busy answers each call late or not at all, and the caller waits meanwhile; the features
-//  that can go on later ask through `AccessibilityManager.readFocusedWindow`, which makes these
-//  calls off the main thread. The reads that stay on the main thread make the same calls, so
-//  both find the same thing.
+//  The Accessibility calls that find the focused window and read single windows, callable from
+//  any thread. An app that is busy answers each call late or not at all, and the caller waits
+//  meanwhile; the features that can go on later ask through `AccessibilityManager` (`readFocusedWindow`
+//  and the reads next to it), which makes these calls off the main thread. The reads that stay on
+//  the main thread make the same calls, so both find the same thing.
 //
 
 import AppKit

@@ -67,6 +67,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 		let window = self.window ?? makeWindow()
 		self.window = window
 		NSApp.setActivationPolicy(.regular)
+		FocusMoves.note()
 		NSApp.activate(ignoringOtherApps: true)
 		window.makeKeyAndOrderFront(nil)
 		OwnWindows.shared.add(window)
@@ -112,6 +113,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 		}
 		NSApp.setActivationPolicy(.accessory)
 		if let previousApp, !previousApp.isTerminated {
+			FocusMoves.note()
 			NSApp.yieldActivation(to: previousApp)
 			previousApp.activate()
 		}

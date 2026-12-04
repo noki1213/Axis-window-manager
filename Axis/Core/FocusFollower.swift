@@ -199,11 +199,15 @@ final class FocusFollower {
 
 	/// The decision was made on the focus the coordinator last read; it is followed only while the
 	/// window still has focus. That is read from the frontmost app off the main thread, and followed
-	/// when nothing else happened to focus meanwhile.
+	/// when nothing else happened to focus meanwhile: no later focus change was reported, and Axis
+	/// did not move focus itself (a key that focused another window is seen here before the
+	/// tracking reports it).
 	private func follow(_ windowID: WindowID, into workspace: WorkspaceID) {
 		let count = followCount
+		let focusMoves = FocusMoves.count
 		AccessibilityManager.shared.readFocusedWindowID("follow") { [weak self] read in
-			guard let self, count == self.followCount, read == .window(windowID) else { return }
+			guard let self, count == self.followCount, focusMoves == FocusMoves.count,
+			      read == .window(windowID) else { return }
 			WorkspaceManager.shared.switchWorkspace(to: workspace, focusWindowID: windowID)
 		}
 	}
@@ -291,10 +295,12 @@ final class FocusFollower {
 	private func followActivatedApp(_ pid: PID) {
 		activationCount += 1
 		let count = activationCount
+		// Axis moving focus itself during the reads (a key that focused another window) ends this too
+		let focusMoves = FocusMoves.count
 		let access = AccessibilityManager.shared
 		let followFirstWindow = { [weak self] in
 			access.readWindowIDs(forPID: pid, "appActivated") { ids in
-				guard let self, count == self.activationCount else { return }
+				guard let self, count == self.activationCount, focusMoves == FocusMoves.count else { return }
 				let state = self.coordinator.state
 				self.followActivated(ids.first { state.record($0)?.workspace != nil })
 			}
@@ -304,7 +310,7 @@ final class FocusFollower {
 			return
 		}
 		access.readFocusedWindowID("appActivated") { [weak self] read in
-			guard let self, count == self.activationCount else { return }
+			guard let self, count == self.activationCount, focusMoves == FocusMoves.count else { return }
 			if case .window(let focused) = read, self.coordinator.state.record(focused)?.workspace != nil {
 				self.followActivated(focused)
 			} else {

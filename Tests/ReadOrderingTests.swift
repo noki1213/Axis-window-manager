@@ -89,64 +89,103 @@ let readOrderingTests: [TestCase] = [
 	TestCase("a hover whose pointer stayed where it rested goes ahead") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let ticket = gate.pointerRested() else { return fail("no read started") }
+		guard let ticket = gate.pointerRested(focusMoves: 3) else { return fail("no read started") }
 		expect(gate.isReading, "not reading")
-		expectEqual(gate.readFinished(ticket), .proceed)
+		expectEqual(gate.readFinished(ticket, focusMoves: 3), .proceed)
 		expect(!gate.isReading, "still reading")
 	},
 	TestCase("a hover is dropped when the pointer moved on during its read") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let ticket = gate.pointerRested() else { return fail("no read started") }
+		guard let ticket = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
 		gate.pointerMoved()
-		expectEqual(gate.readFinished(ticket), .drop)
+		expectEqual(gate.readFinished(ticket, focusMoves: 0), .drop)
+	},
+	TestCase("a hover is dropped when a key moved focus during its read, the pointer still resting") {
+		// The pointer rests on A; focus-right focuses B and the cursor is put on B without a
+		// mouse-moved event; the hover's answer must not take focus back to A.
+		var gate = HoverReadGate()
+		gate.pointerMoved()
+		guard let ticket = gate.pointerRested(focusMoves: 4) else { return fail("no read started") }
+		expect(!gate.isCurrent(ticket, focusMoves: 5), "current after focus was moved")
+		expectEqual(gate.readFinished(ticket, focusMoves: 5), .drop)
+		expect(!gate.isReading, "still reading after the drop")
+	},
+	TestCase("after a hover dropped for a focus move, the next rest reads again and goes ahead") {
+		var gate = HoverReadGate()
+		gate.pointerMoved()
+		guard let first = gate.pointerRested(focusMoves: 4) else { return fail("no read started") }
+		expectEqual(gate.readFinished(first, focusMoves: 5), .drop)
+		gate.pointerMoved()
+		guard let second = gate.pointerRested(focusMoves: 5) else { return fail("no read after the drop") }
+		expectEqual(gate.readFinished(second, focusMoves: 5), .proceed)
 	},
 	TestCase("a read belongs to where the pointer rests until the pointer moves") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let ticket = gate.pointerRested() else { return fail("no read started") }
-		expect(gate.isCurrent(ticket), "not current right after it started")
+		guard let ticket = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
+		expect(gate.isCurrent(ticket, focusMoves: 0), "not current right after it started")
 		gate.pointerMoved()
-		expect(!gate.isCurrent(ticket), "current after the pointer moved")
-		expect(gate.pointerRested() == nil, "a second read started")
-		expect(!gate.isCurrent(ticket), "current after the pointer rested elsewhere")
-		expectEqual(gate.readFinished(ticket), .startOver)
+		expect(!gate.isCurrent(ticket, focusMoves: 0), "current after the pointer moved")
+		expect(gate.pointerRested(focusMoves: 0) == nil, "a second read started")
+		expect(!gate.isCurrent(ticket, focusMoves: 0), "current after the pointer rested elsewhere")
+		expectEqual(gate.readFinished(ticket, focusMoves: 0), .startOver)
 	},
 	TestCase("only one read is under way at a time") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let ticket = gate.pointerRested() else { return fail("no read started") }
+		guard let ticket = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
 		gate.pointerMoved()
-		expect(gate.pointerRested() == nil, "a second read started")
-		expectEqual(gate.readFinished(ticket), .startOver)
+		expect(gate.pointerRested(focusMoves: 0) == nil, "a second read started")
+		expectEqual(gate.readFinished(ticket, focusMoves: 0), .startOver)
 	},
 	TestCase("a rest during the read starts over once, for where the pointer rests now") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let first = gate.pointerRested() else { return fail("no read started") }
+		guard let first = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
 		gate.pointerMoved()
-		expect(gate.pointerRested() == nil, "a second read started")
-		expectEqual(gate.readFinished(first), .startOver)
-		guard let second = gate.pointerRested() else { return fail("the hover did not start over") }
-		expectEqual(gate.readFinished(second), .proceed)
+		expect(gate.pointerRested(focusMoves: 0) == nil, "a second read started")
+		expectEqual(gate.readFinished(first, focusMoves: 0), .startOver)
+		guard let second = gate.pointerRested(focusMoves: 0) else { return fail("the hover did not start over") }
+		expectEqual(gate.readFinished(second, focusMoves: 0), .proceed)
+	},
+	TestCase("a rest during the read starts over when focus was moved before that rest") {
+		// The key came first, then the pointer moved and rested: the rest is the later wish.
+		var gate = HoverReadGate()
+		gate.pointerMoved()
+		guard let first = gate.pointerRested(focusMoves: 1) else { return fail("no read started") }
+		gate.pointerMoved()
+		expect(gate.pointerRested(focusMoves: 2) == nil, "a second read started")
+		expectEqual(gate.readFinished(first, focusMoves: 2), .startOver)
+	},
+	TestCase("a rest during the read is dropped when focus was moved after that rest") {
+		// The pointer rested again, then a key moved focus: the key is the later wish.
+		var gate = HoverReadGate()
+		gate.pointerMoved()
+		guard let first = gate.pointerRested(focusMoves: 1) else { return fail("no read started") }
+		gate.pointerMoved()
+		expect(gate.pointerRested(focusMoves: 1) == nil, "a second read started")
+		expectEqual(gate.readFinished(first, focusMoves: 2), .drop)
+		guard let next = gate.pointerRested(focusMoves: 2) else { return fail("no read after the drop") }
+		expectEqual(gate.readFinished(next, focusMoves: 2), .proceed)
 	},
 	TestCase("a rest during the read is forgotten when the pointer moves again") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let ticket = gate.pointerRested() else { return fail("no read started") }
+		guard let ticket = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
 		gate.pointerMoved()
-		expect(gate.pointerRested() == nil, "a second read started")
+		expect(gate.pointerRested(focusMoves: 0) == nil, "a second read started")
 		gate.pointerMoved()
-		expectEqual(gate.readFinished(ticket), .drop)
+		expectEqual(gate.readFinished(ticket, focusMoves: 0), .drop)
 	},
 	TestCase("after a dropped hover the next rest reads again") {
 		var gate = HoverReadGate()
 		gate.pointerMoved()
-		guard let first = gate.pointerRested() else { return fail("no read started") }
+		guard let first = gate.pointerRested(focusMoves: 0) else { return fail("no read started") }
 		gate.pointerMoved()
-		expectEqual(gate.readFinished(first), .drop)
-		guard let second = gate.pointerRested() else { return fail("no read after the drop") }
-		expectEqual(gate.readFinished(second), .proceed)
+		expectEqual(gate.readFinished(first, focusMoves: 0), .drop)
+		guard let second = gate.pointerRested(focusMoves: 0) else { return fail("no read after the drop") }
+		expectEqual(gate.readFinished(second, focusMoves: 0), .proceed)
 	},
 
 	// MARK: Border
@@ -166,6 +205,30 @@ let readOrderingTests: [TestCase] = [
 	},
 	TestCase("the border does not ask an app again that did not answer") {
 		expect(!BorderRules.waitsForFocus(focused: nil, expected: 7, retryCount: 0, appAnswered: false), "asked again")
+	},
+	TestCase("a requested frame is used for the window it was worked out for") {
+		let own = CGRect(x: 0, y: 0, width: 800, height: 600)
+		let slot = CGRect(x: 400, y: 0, width: 400, height: 600)
+		let requested = BorderRules.RequestedFrame(window: 7, frame: slot)
+		expectEqual(BorderRules.frame(forFocused: 7, ownFrame: own, requested: requested), slot)
+	},
+	TestCase("a requested frame is ignored when another window has focus by the time it is read") {
+		let own = CGRect(x: 900, y: 0, width: 800, height: 600)
+		let slot = CGRect(x: 400, y: 0, width: 400, height: 600)
+		let requested = BorderRules.RequestedFrame(window: 7, frame: slot)
+		expectEqual(BorderRules.frame(forFocused: 9, ownFrame: own, requested: requested), own)
+	},
+	TestCase("without a requested frame the border goes to the window's own frame") {
+		let own = CGRect(x: 900, y: 0, width: 800, height: 600)
+		expectEqual(BorderRules.frame(forFocused: 9, ownFrame: own, requested: nil), own)
+	},
+	TestCase("requested frames for different windows are different border requests") {
+		let slot = CGRect(x: 400, y: 0, width: 400, height: 600)
+		var requests = SerialRequests<BorderRules.RequestedFrame?>()
+		requests.add(BorderRules.RequestedFrame(window: 7, frame: slot))
+		requests.add(BorderRules.RequestedFrame(window: 9, frame: slot))
+		requests.add(BorderRules.RequestedFrame(window: 9, frame: slot))
+		expectEqual(requests.waiting.count, 2)
 	},
 	TestCase("a border within a point of its window is left alone") {
 		let border = CGRect(x: 100, y: 100, width: 800, height: 600)

@@ -51,7 +51,7 @@ class ZenModeManager {
 
         // The border slides out to the centred frame, then follows the window once it settled
         if let target = coordinator.state.expectedFrame(id) {
-            BorderManager.shared.updateBorder(withExplicitTarget: target)
+            BorderManager.shared.updateBorder(withExplicitTarget: target, of: id)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             BorderManager.shared.updateBorder()
@@ -85,7 +85,7 @@ class ZenModeManager {
             state.zenAdjustWidth(increase: increase)
         }
         if let target = coordinator.state.expectedFrame(focus) {
-            BorderManager.shared.updateBorder(withExplicitTarget: target)
+            BorderManager.shared.updateBorder(withExplicitTarget: target, of: focus)
         }
     }
 }

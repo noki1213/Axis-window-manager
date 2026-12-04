@@ -111,6 +111,7 @@ final class GlassPopupController<Content: View> {
 			state.progress = 0
 			place()
 		}
+		FocusMoves.note()
 		NSApp.activate(ignoringOtherApps: true)
 		panel.makeKeyAndOrderFront(nil)
 		installMonitors()
@@ -131,6 +132,7 @@ final class GlassPopupController<Content: View> {
 		panel.orderOut(nil)
 		state.progress = 0
 		if let previousApp {
+			FocusMoves.note()
 			NSApp.yieldActivation(to: previousApp)
 			previousApp.activate()
 		}

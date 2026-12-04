@@ -8,6 +8,19 @@
 import AppKit
 import ApplicationServices
 
+/// Counts the times Axis itself moved keyboard focus: a window focused, an app brought forward, a
+/// window of its own made key. An answer read off the main thread says where focus was when the
+/// read started; when this count moved meanwhile, Axis has put focus somewhere since, and acting
+/// on the answer would take it back from there.
+enum FocusMoves {
+    private(set) static var count = 0
+
+    /// Call when Axis is about to move keyboard focus, or just did.
+    static func note() {
+        count &+= 1
+    }
+}
+
 /// A handle on a window for the features: its facts, focus, bringing it to the front. Moving,
 /// resizing and minimizing windows go through the tracking state's plans.
 struct WindowInfo: Identifiable, Equatable {
@@ -72,6 +85,7 @@ struct WindowInfo: Identifiable, Equatable {
     /// So it reads back the focus state after setting it and retries if it doesn't match the target.
     func focus() {
         PerfLog.event("focus: -> \(PerfLog.describe(self))")
+        FocusMoves.note()
 
         let perfOverallStart = CFAbsoluteTimeGetCurrent()
 
@@ -172,6 +186,7 @@ struct WindowInfo: Identifiable, Equatable {
     /// the private front-process call leaves such windows where they are, but a full activate reorders them.
     /// This moves focus to the app as well
     func activateBringingToFront() -> Bool {
+        FocusMoves.note()
         return app.activate(options: [.activateAllWindows])
     }
 

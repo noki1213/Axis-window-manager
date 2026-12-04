@@ -131,6 +131,7 @@ final class MenuPanelController {
 		state.materializeProgress = 0
 		layout()
 		if takesKey {
+			FocusMoves.note()
 			panel.makeKeyAndOrderFront(nil)
 		} else {
 			panel.orderFrontRegardless()

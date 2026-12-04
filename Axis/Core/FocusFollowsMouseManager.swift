@@ -33,7 +33,7 @@ class FocusFollowsMouseManager: ObservableObject {
 	private var pendingWork: DispatchWorkItem?
 
 	/// A hover reads the focused window off the main thread first; this says whether the answer
-	/// still belongs to where the pointer rests
+	/// still belongs to where the pointer rests, with focus not moved by anything else since
 	private var readGate = HoverReadGate()
 
 	/// For measurement: the reason for the most recent early return (logging is suppressed while the reason stays the same)
@@ -155,10 +155,12 @@ class FocusFollowsMouseManager: ObservableObject {
 		guard !isHoverSuspended() else { return }
 
 		// One hover at a time; a rest that comes while it reads is served when it is done
-		guard let ticket = readGate.pointerRested() else { return }
+		guard let ticket = readGate.pointerRested(focusMoves: FocusMoves.count) else { return }
 		findHoverTarget(ticket) { [weak self] target in
 			guard let self else { return }
-			switch self.readGate.readFinished(ticket) {
+			// A key or a command that moved focus during the reads came after the pointer's rest:
+			// focus stays where it put it
+			switch self.readGate.readFinished(ticket, focusMoves: FocusMoves.count) {
 			case .startOver:
 				self.focusWindowUnderMouse()
 			case .drop:
@@ -173,11 +175,12 @@ class FocusFollowsMouseManager: ObservableObject {
 
 	/// Find the window under the pointer that hover focus may go to. `completion` runs exactly
 	/// once, on the main thread, with nil when there is none
-	private func findHoverTarget(_ ticket: Int, completion: @escaping (HoverTarget?) -> Void) {
+	private func findHoverTarget(_ ticket: HoverReadGate.Ticket, completion: @escaping (HoverTarget?) -> Void) {
 		AccessibilityManager.shared.readFocusedWindowID("FFM") { [weak self] read in
-			// The read took a moment: the pointer may have moved on, and a workspace switch, gap mode
-			// or Mission Control may have begun
-			guard let self, self.isEnabled, self.readGate.isCurrent(ticket), !self.isHoverSuspended() else {
+			// The read took a moment: the pointer may have moved on, focus may have been moved by a
+			// key, and a workspace switch, gap mode or Mission Control may have begun
+			guard let self, self.isEnabled, self.readGate.isCurrent(ticket, focusMoves: FocusMoves.count),
+			      !self.isHoverSuspended() else {
 				completion(nil)
 				return
 			}
