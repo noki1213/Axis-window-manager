@@ -350,10 +350,10 @@ class HotkeyManager: ObservableObject {
 		// MARK: Float (floating)
 		case .floatToggle:
 			DispatchQueue.main.async { [weak self] in
-				guard let focusedWindow = AccessibilityManager.shared.getFocusedWindow() else { return }
+				guard let focusedID = AccessibilityManager.shared.getFocusedWindowID("floatToggle") else { return }
 				// Turning Float on centers the window on its monitor; turning it off tiles it
 				// where it is (the command lays the windows out)
-				WorkspaceManager.shared.toggleFloat(windowID: focusedWindow.id)
+				WorkspaceManager.shared.toggleFloat(windowID: focusedID)
 
 				// Floating windows stay over the tiles that moved
 				for screen in NSScreen.screens {
@@ -372,8 +372,8 @@ class HotkeyManager: ObservableObject {
 					.sorted { $0.frame.midX < $1.frame.midX }
 				guard !floatWindows.isEmpty else { return }
 
-				if let focused = AccessibilityManager.shared.getFocusedWindow(),
-				   let currentIdx = floatWindows.firstIndex(where: { $0.id == focused.id }) {
+				if let focusedID = AccessibilityManager.shared.getFocusedWindowID("floatFocusCycle"),
+				   let currentIdx = floatWindows.firstIndex(where: { $0.id == focusedID }) {
 					let nextIdx = (currentIdx + 1) % floatWindows.count
 					floatWindows[nextIdx].focus()
 				} else {

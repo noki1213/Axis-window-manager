@@ -43,11 +43,11 @@ class HiddenWindowManager {
 
 	/// Hide the focused window (Ctrl+Opt+X)
 	func hideFocusedWindow() {
-		guard let focusedWindow = accessibilityManager.getFocusedWindow() else { return }
-		guard !isHidden(focusedWindow.id), let location = coordinator.state.location(focusedWindow.id) else { return }
+		guard let focusedID = accessibilityManager.getFocusedWindowID("hideWindow") else { return }
+		guard !isHidden(focusedID), let location = coordinator.state.location(focusedID) else { return }
 
 		coordinator.perform("hide") { state in
-			state.hide(focusedWindow.id)
+			state.hide(focusedID)
 		}
 
 		// Move focus to a suitable remaining window in the same workspace

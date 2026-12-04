@@ -1131,11 +1131,24 @@ final class TrackingCoordinator {
 		guard let record = state.records[id], let element = ElementCache.shared.windowElement(id),
 			let app = runningApp(record.pid)
 		else { return nil }
+		return WindowInfo(facts: Self.facts(of: record, frame: record.observed.frame ?? .zero), element: element, app: app)
+	}
+
+	/// The facts of a tracked window without asking its app anything: what the tracking last read
+	/// from the app (title, subrole, close button), with the frame the window server has for the
+	/// window now. Nil for a window that is not tracked, or whose frame is known from neither.
+	func windowFacts(_ id: WindowID) -> WindowFacts? {
+		guard let record = state.records[id] else { return nil }
+		let serverBounds = ServerProbe.exists([id], now: Self.uptime()).windows[id]?.bounds
+		guard let frame = serverBounds ?? record.observed.frame else { return nil }
+		return Self.facts(of: record, frame: frame)
+	}
+
+	private static func facts(of record: WindowRecord, frame: CGRect) -> WindowFacts {
 		let observed = record.observed
-		let facts = WindowFacts(id: id, pid: record.pid, role: record.role, subrole: record.subrole, title: record.title,
-			frame: observed.frame ?? .zero, isMinimized: observed.isMinimized, isFullscreen: observed.isFullscreen,
+		return WindowFacts(id: record.id, pid: record.pid, role: record.role, subrole: record.subrole, title: record.title,
+			frame: frame, isMinimized: observed.isMinimized, isFullscreen: observed.isFullscreen,
 			hasCloseButton: record.hasCloseButton, minSize: observed.minSize, takenAt: observed.frameAt ?? 0)
-		return WindowInfo(facts: facts, element: element, app: app)
 	}
 
 	/// Handles for tracked windows with the frames the window server shows now. A window it does

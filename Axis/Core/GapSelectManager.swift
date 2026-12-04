@@ -146,13 +146,15 @@ class GapSelectManager: ObservableObject {
 
 	/// Get the focused window's tiling position (column index, row index)
 	private func focusedWindowPosition(on screen: NSScreen) -> (Int, Int)? {
-		guard var focusedWindow = AccessibilityManager.shared.getFocusedWindow() else { return nil }
-		focusedWindow.refreshFrame()
+		guard let focusedID = AccessibilityManager.shared.getFocusedWindowID("gapSelect") else { return nil }
 
 		let columns = tilingEngine.tiledColumns(on: screen)
-		guard columns.count > 0 else { return nil }
-
-		return tilingEngine.findWindowPosition(window: focusedWindow, in: columns)
+		for (columnIndex, column) in columns.enumerated() {
+			if let rowIndex = column.firstIndex(where: { $0.id == focusedID }) {
+				return (columnIndex, rowIndex)
+			}
+		}
+		return nil
 	}
 
 	/// Find the gap index corresponding to the focused window's given edge.
@@ -206,10 +208,12 @@ class GapSelectManager: ObservableObject {
 			return
 		}
 
-		// Get the latest frame info for each window
-		for colIndex in 0..<columns.count {
-			for rowIndex in 0..<columns[colIndex].count {
-				columns[colIndex][rowIndex].refreshFrame()
+		// Get the latest frame info for each window (asks each window's app, on the main thread)
+		PerfLog.measure("gapSelect.refreshFrames", threshold: 0.005) {
+			for colIndex in 0..<columns.count {
+				for rowIndex in 0..<columns[colIndex].count {
+					columns[colIndex][rowIndex].refreshFrame()
+				}
 			}
 		}
 

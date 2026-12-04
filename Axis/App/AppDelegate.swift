@@ -14,6 +14,8 @@ import Combine
 /// Manages the application's lifecycle
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    /// Counts the requests to show the workspace number: only the latest one's answer is shown
+    private var workspaceDisplayCount = 0
     
     private let accessibilityManager = AccessibilityManager.shared
     private let hotkeyManager = HotkeyManager.shared
@@ -308,10 +310,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Show the workspace number in the menu bar
+    /// Show the workspace number in the menu bar, once the focused monitor has been read
     private func updateWorkspaceDisplay() {
-        guard let button = statusItem?.button else { return }
-        let ws = workspaceManager.currentWorkspaceForFocusedScreen()
-        button.title = " \(ws)"
+        workspaceDisplayCount += 1
+        let count = workspaceDisplayCount
+        workspaceManager.readCurrentWorkspaceForFocusedScreen { [weak self] ws in
+            // A later request shows a later state
+            guard let self, count == self.workspaceDisplayCount, let button = self.statusItem?.button else { return }
+            button.title = " \(ws)"
+        }
     }
 }

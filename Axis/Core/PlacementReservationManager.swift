@@ -145,7 +145,7 @@ class PlacementReservationManager {
 
 	/// Get the monitor and column index the currently focused window belongs to
 	private static func captureFocusSnapshot() -> FocusSnapshot? {
-		guard let focused = AccessibilityManager.shared.getFocusedWindow() else { return nil }
+		guard let focused = AccessibilityManager.shared.getFocusedWindow("placementReserve") else { return nil }
 
 		let center = ScreenFlip.point(CGPoint(x: focused.frame.midX, y: focused.frame.midY))
 		guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }),

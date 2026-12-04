@@ -32,6 +32,10 @@ class FocusFollowsMouseManager: ObservableObject {
 	/// The delayed focus task (recreated every time the mouse moves)
 	private var pendingWork: DispatchWorkItem?
 
+	/// A hover reads the focused window off the main thread first; this says whether the answer
+	/// still belongs to where the pointer rests
+	private var readGate = HoverReadGate()
+
 	/// For measurement: the reason for the most recent early return (logging is suppressed while the reason stays the same)
 	private var lastSkipReason: String?
 
@@ -76,6 +80,7 @@ class FocusFollowsMouseManager: ObservableObject {
 		// Every time the mouse moves, cancel the previous delayed focus and schedule a new one
 		// (Only fires once the cursor has been still for delayMs = same debounce behavior as AutoRaise)
 		pendingWork?.cancel()
+		readGate.pointerMoved()
 
 		// For measurement: record the scheduled time and the configured delay, and check the drift against the actual measured delay until it fires
 		let perfScheduledAt = CFAbsoluteTimeGetCurrent()
@@ -105,7 +110,55 @@ class FocusFollowsMouseManager: ObservableObject {
 		PerfLog.logf("FFM skip: %@", reason)
 	}
 
+	/// Whether Axis's own state keeps hover focus off right now (prevents mis-focus specific to the built-in display)
+	private func isHoverSuspended() -> Bool {
+		// Do nothing while a workspace switch settles (the switch logic focuses the correct window)
+		guard !TrackingCoordinator.shared.isInTransition else {
+			logSkipReason("workspace switch")
+			return true
+		}
+
+		// Do nothing while in gap selection mode
+		guard !GapSelectManager.shared.isActive else {
+			logSkipReason("gapSelectMode")
+			return true
+		}
+
+		// Do nothing while Mission Control is showing
+		guard !TrackingCoordinator.shared.isMissionControlActive else {
+			logSkipReason("missionControl")
+			return true
+		}
+		return false
+	}
+
+	/// The pointer came to rest: read which window has focus, then focus the one under the pointer.
+	/// The read asks the frontmost app, which can be slow to answer, so it runs off the main thread
 	private func focusWindowUnderMouse() {
+		guard !isHoverSuspended() else { return }
+
+		// One read at a time; a rest that comes during it is served when it is back
+		guard let ticket = readGate.pointerRested() else { return }
+		AccessibilityManager.shared.readFocusedWindowID("FFM") { [weak self] read in
+			guard let self else { return }
+			switch self.readGate.readFinished(ticket) {
+			case .startOver:
+				self.focusWindowUnderMouse()
+			case .drop:
+				break
+			case .proceed:
+				guard self.isEnabled else { return }
+				var focusedID: CGWindowID?
+				if case .window(let id) = read {
+					focusedID = id
+				}
+				self.focusWindowUnderMouse(focusedID: focusedID)
+			}
+		}
+	}
+
+	/// - Parameter focusedID: the window that has focus, as just read
+	private func focusWindowUnderMouse(focusedID: CGWindowID?) {
 		let perfOverallStart = CFAbsoluteTimeGetCurrent()
 		defer {
 			if PerfLog.enabled {
@@ -116,32 +169,12 @@ class FocusFollowsMouseManager: ObservableObject {
 			}
 		}
 
-		// --- Guard based on Axis's own state (prevents mis-focus specific to the built-in display) ---
-
-		// Do nothing while a workspace switch settles (the switch logic focuses the correct window)
-		guard !TrackingCoordinator.shared.isInTransition else {
-			logSkipReason("workspace switch")
-			return
-		}
-
-		// Do nothing while in gap selection mode
-		guard !GapSelectManager.shared.isActive else {
-			logSkipReason("gapSelectMode")
-			return
-		}
-
-		// Do nothing while Mission Control is showing
-		guard !TrackingCoordinator.shared.isMissionControlActive else {
-			logSkipReason("missionControl")
-			return
-		}
+		// The read took a moment: a workspace switch, gap mode or Mission Control may have begun
+		guard !isHoverSuspended() else { return }
 
 		// --- Identify the window directly under the mouse ---
 
 		let mouseLocation = NSEvent.mouseLocation
-		let focusedID = PerfLog.measure("FFM.getFocusedWindowID", threshold: 0.005) {
-			AccessibilityManager.shared.getFocusedWindowID()
-		}
 		guard let window = topmostWindowAt(mouseLocation, focusedID: focusedID) else {
 			logSkipReason(hitTestSkipReason ?? "no hit")
 			return
@@ -328,6 +361,7 @@ class FocusFollowsMouseManager: ObservableObject {
 		if window.subrole == kAXStandardWindowSubrole as String { return false }
 		if window.subrole == kAXDialogSubrole as String { return false }
 		if window.hasCloseButton { return false }
-		return !window.isFocusedInApp
+		// Asks the window's app, on the main thread
+		return !PerfLog.measure("FFM.isFocusedInApp", threshold: 0.005) { window.isFocusedInApp }
 	}
 }

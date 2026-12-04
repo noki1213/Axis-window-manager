@@ -18,8 +18,19 @@ class BorderManager: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var updateTimer: Timer?
 
-    private var isUpdating = false // Guards against concurrent updates
-    private var pendingUpdate = false // Whether a new request arrived during an update
+    /// A request to put the border on the focused window.
+    private enum UpdateRequest: Equatable {
+        /// Put it there now (at `explicitTarget` instead of the window's own frame, when given).
+        case update(explicitTarget: CGRect?)
+        /// Put it there once focus has reached `windowID` (see `updateBorderExpecting`).
+        case expecting(windowID: CGWindowID, retryCount: Int)
+    }
+
+    /// The requests in the order they came. Each one reads the focused window off the main thread,
+    /// so a frontmost app that answers slowly holds up the border only, and takes effect when its
+    /// read is back, before the next one starts: one after the other, as they were asked for.
+    private var updateRequests = SerialRequests<UpdateRequest>()
+
     private var isInMissionControl = false // True while Mission Control is showing
     private var isAnimating = false // True while the focus border slide animation is running
 
@@ -50,6 +61,12 @@ class BorderManager: ObservableObject {
     /// app is not asked again: a read of a busy app makes the main thread wait, 20 times a second.
     /// Nil after the border was placed anew, so every placement is checked against the app once
     private var checkedServerBounds: CGRect?
+
+    /// The frame of the bordered window is being read from its app (off the main thread)
+    private var isReadingFrame = false
+    /// Goes up whenever the border is placed or hidden: a frame read that was under way belongs
+    /// to the placement before, and is dropped when it comes back
+    private var placementCount = 0
 
     /// Whether to draw the border dashed. Since the border window is recreated on every focus move,
     /// State is held here and reflected in the view both at creation and on switches
@@ -84,27 +101,55 @@ class BorderManager: ObservableObject {
         }
     }
     
-    /// Schedule an update (to prevent races)
+    /// Ask for the border to be put on the focused window
     private func scheduleUpdateBorder() {
-        if isUpdating {
-            pendingUpdate = true
-            return
-        }
-        performUpdateBorder()
+        enqueue(.update(explicitTarget: nil))
     }
-    
-    private func performUpdateBorder() {
-        isUpdating = true
-        updateBorder()
-        isUpdating = false
-        
-        // If a new request comes in during an update, update again
-        if pendingUpdate {
-            pendingUpdate = false
-            performUpdateBorder()
+
+    private func enqueue(_ request: UpdateRequest) {
+        updateRequests.add(request)
+        serveNextRequest()
+    }
+
+    /// Start the read of the next request, unless one is under way
+    private func serveNextRequest() {
+        while let (request, ticket) = updateRequests.next() {
+            // Don't show the border while Mission Control is active
+            if case .update = request, isInMissionControl {
+                _ = updateRequests.finish(ticket)
+                continue
+            }
+
+            AccessibilityManager.shared.readFocusedWindow("border") { [weak self] read in
+                guard let self else { return }
+                // A border hidden from outside meanwhile stays hidden: the request was asked for before that
+                if self.updateRequests.finish(ticket) {
+                    self.finish(request, with: read)
+                }
+                self.serveNextRequest()
+            }
         }
     }
-    
+
+    private func finish(_ request: UpdateRequest, with read: AccessibilityManager.FocusedWindowRead) {
+        switch request {
+        case .update(let explicitTarget):
+            applyUpdate(read, explicitTarget: explicitTarget)
+
+        case .expecting(let windowID, let retryCount):
+            // An app that does not answer is not asked again: the update below keeps the border where
+            // it is for such an app
+            if BorderRules.waitsForFocus(focused: read.window?.id, expected: windowID, retryCount: retryCount,
+                                         appAnswered: read.error != .cannotComplete) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    self.updateBorderExpecting(windowID: windowID, retryCount: retryCount + 1)
+                }
+                return
+            }
+            applyUpdate(read, explicitTarget: nil)
+        }
+    }
+
     // A reusable helper method for creating the window
     private func createBorderWindow(for frame: CGRect) -> (NSWindow, SelectionBorderView) {
         let overlay = UnconstrainedOverlayWindow(
@@ -134,61 +179,57 @@ class BorderManager: ObservableObject {
     /// After a focus move, retry until focus actually reaches the target window, then update the border
     /// Works around macOS sometimes taking a while to update focus state
     func updateBorderExpecting(windowID: CGWindowID, retryCount: Int = 0) {
-        let focused = AccessibilityManager.shared.getFocusedWindow()
-
-        // An app that does not answer is not retried: each read of it makes the main thread wait out the
-        // timeout, and the update below keeps the border where it is for such an app
-        let appAnswers = AccessibilityManager.shared.lastFocusedWindowError != .cannotComplete
-        if focused?.id != windowID, retryCount < 6, appAnswers {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                self.updateBorderExpecting(windowID: windowID, retryCount: retryCount + 1)
-            }
-            return
-        }
-
-        scheduleUpdateBorder()
+        enqueue(.expecting(windowID: windowID, retryCount: retryCount))
     }
 
+    /// Put the border on the focused window, once that has been read (hide it when there is none)
+    /// - Parameter explicitTarget: the frame to put it at instead of the window's own, for a window
+    ///   that is on its way there
     func updateBorder(withExplicitTarget explicitTarget: CGRect? = nil) {
+        enqueue(.update(explicitTarget: explicitTarget))
+    }
+
+    /// Put the border where a read of the focused window says
+    private func applyUpdate(_ read: AccessibilityManager.FocusedWindowRead, explicitTarget: CGRect?) {
         // Don't show the border while Mission Control is active
         if isInMissionControl {
             return
         }
 
-        guard let focusedWindow = AccessibilityManager.shared.getFocusedWindow() else {
+        guard let focusedWindow = read.window else {
             // Keep the border in place during transient system overlays or when the frontmost app is slow to respond (.cannotComplete)
-            if let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+            if let bundleId = read.frontApp?.bundleIdentifier,
                transientOverlayBundleIds.contains(bundleId) {
                 return
             }
-            if AccessibilityManager.shared.lastFocusedWindowError == .cannotComplete {
+            if read.error == .cannotComplete {
                 return
             }
 
             // Only log the moment a visible border disappears (not while it stays gone)
             if borderWindow != nil {
-                let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+                let front = read.frontApp?.bundleIdentifier ?? "-"
                 PerfLog.log("Border hidden: failed to get focus front=\(front)")
             }
-            hideBorder(reason: "no focused window")
+            hide(reason: "no focused window")
             return
         }
 
         if GapSelectManager.shared.isActive {
-            hideBorder(reason: "gap select mode")
+            hide(reason: "gap select mode")
             return
         }
 
         // Don't show the border on windows of excluded apps
         if let bundleId = focusedWindow.app.bundleIdentifier,
            borderExcludedBundleIds.contains(bundleId) {
-            hideBorder(reason: "excluded app \(bundleId)")
+            hide(reason: "excluded app \(bundleId)")
             return
         }
 
         // Don't show the border on windows Axis keeps out of sight (another workspace, Zen mode, the palette, hidden)
         if let visibility = TrackingCoordinator.shared.state.visibility(focusedWindow.id), visibility.isHiddenByAxis {
-            hideBorder(reason: "focused window is \(visibility.logName) #\(focusedWindow.id)")
+            hide(reason: "focused window is \(visibility.logName) #\(focusedWindow.id)")
             return
         }
         
@@ -202,6 +243,7 @@ class BorderManager: ObservableObject {
         self.currentWindow = focusedWindow
         self.currentWindowID = focusedWindow.id
         checkedServerBounds = nil
+        placementCount += 1
 
         // The focused window changed = it left the empty monitor
         if windowChanged {
@@ -291,84 +333,74 @@ class BorderManager: ObservableObject {
         guard let currentWindow = currentWindow,
               let borderWindow = borderWindow,
               borderWindow.isVisible else { return }
+        // An update on its way places the border anew; its frame is checked after that
+        guard !updateRequests.isServing, updateRequests.waiting.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now >= frameCheckPausedUntil else { return }
 
         // The window list the tracking already reads says whether the window moved, without the
         // app. When it has nothing on the window (tracking paused, the window off screen) the app
-        // is read as before
+        // is asked on every check
         let serverBounds = TrackingCoordinator.shared.onScreenBounds(of: currentWindow.id)
         if let serverBounds, serverBounds == checkedServerBounds { return }
 
-        var positionRef: CFTypeRef?
-        var sizeRef: CFTypeRef?
-
-        let axElement = currentWindow.axElement
-
-        let readStart = CFAbsoluteTimeGetCurrent()
-        defer {
-            let readElapsed = CFAbsoluteTimeGetCurrent() - readStart
-            if PerfLog.enabled && readElapsed >= 0.005 {
-                PerfLog.logf("Border.checkWindowFrame: %.1fms", readElapsed * 1000)
-            }
+        // The app is asked off the main thread, one read at a time: while it is busy the checks
+        // wait for its answer instead of making the main thread wait for it
+        guard !isReadingFrame else { return }
+        isReadingFrame = true
+        let placement = placementCount
+        AccessibilityManager.shared.readFrame(of: currentWindow, "border") { [weak self] read in
+            guard let self else { return }
+            self.isReadingFrame = false
+            guard placement == self.placementCount else { return }
+            self.applyFrameCheck(read, serverBounds: serverBounds)
         }
+    }
 
-        let posResult = AXUIElementCopyAttributeValue(axElement, kAXPositionAttribute as CFString, &positionRef)
-        // The app is busy, not gone: the border stays where it is. Each read of such an app makes the
-        // main thread wait out the timeout, so the next one is a while away
-        if posResult == .cannotComplete {
+    /// Bring the border in line with the frame its window's app reports
+    /// - Parameter serverBounds: where the window server showed the window when the read started
+    private func applyFrameCheck(_ read: WindowFrameAXRead, serverBounds: CGRect?) {
+        // The border may have left the screen since the read started (Mission Control)
+        guard !isInMissionControl, currentWindow != nil,
+              let borderWindow = borderWindow, borderWindow.isVisible else { return }
+
+        let newFrame: CGRect
+        switch read {
+        case .busy:
+            // The app is busy, not gone: the border stays where it is, and such an app is not asked
+            // again for a while
             frameCheckPausedUntil = ProcessInfo.processInfo.systemUptime + Self.busyAppRecheckInterval
             return
-        }
-        let sizeResult = AXUIElementCopyAttributeValue(axElement, kAXSizeAttribute as CFString, &sizeRef)
-        if sizeResult == .cannotComplete {
-            frameCheckPausedUntil = ProcessInfo.processInfo.systemUptime + Self.busyAppRecheckInterval
-            return
-        }
-
-        // Extract the value from an AXValue (it can't be cast directly; a value of another type counts
-        // as unreadable).
-        // If a tracked window is torn down by the app quitting or a close, an AX error comes back here
-        // (the pid check above can't catch it, since the foreground app itself doesn't change).
-        // Left alone, the border would keep sitting at a position with no window there, so clear it first, then
-        // Re-fetch the current focus
-        guard posResult == .success, sizeResult == .success,
-              let posValue = positionRef, let szValue = sizeRef,
-              CFGetTypeID(posValue) == AXValueGetTypeID(), CFGetTypeID(szValue) == AXValueGetTypeID() else {
-            hideBorder()
+        case .unreadable:
+            // If a tracked window is torn down by the app quitting or a close, an AX error comes back here
+            // (the pid check can't catch it, since the foreground app itself doesn't change).
+            // Left alone, the border would keep sitting at a position with no window there, so clear it first, then
+            // Re-fetch the current focus
+            hide(reason: "checkWindowFrame()")
             scheduleUpdateBorder()
             return
+        case .frame(let frame):
+            newFrame = frame
         }
 
-        var position = CGPoint.zero
-        var size = CGSize.zero
-
-        AXValueGetValue(unsafeDowncast(posValue, to: AXValue.self), .cgPoint, &position)
-        AXValueGetValue(unsafeDowncast(szValue, to: AXValue.self), .cgSize, &size)
-
-        let newFrame = CGRect(origin: position, size: size)
         let expectedBorderRect = calculateBorderRect(for: newFrame)
 
-        let dx = abs(borderWindow.frame.origin.x - expectedBorderRect.origin.x)
-        let dy = abs(borderWindow.frame.origin.y - expectedBorderRect.origin.y)
-        let dw = abs(borderWindow.frame.width - expectedBorderRect.width)
-        let dh = abs(borderWindow.frame.height - expectedBorderRect.height)
-
-        if dx > 15 || dy > 15 || dw > 15 || dh > 15 {
+        switch BorderRules.correction(borderFrame: borderWindow.frame, expected: expectedBorderRect) {
+        case .follow:
             // Large position/size changes (window moves, resizes) are followed with a slide animation
             scheduleUpdateBorder()
             return
-        } else if dx > 1 || dy > 1 || dw > 1 || dh > 1 {
-            // Correct small position drift (1-14px) immediately
+        case .snap:
+            // Correct small position drift immediately
             borderWindow.setFrame(expectedBorderRect, display: true)
             borderView?.frame = NSRect(origin: .zero, size: expectedBorderRect.size)
+        case .none:
+            break
         }
         // The border is on the window as its app reports it. Nothing to read until the window
         // moves, unless the app has not caught up with the window server yet: then the next
         // check reads it again
-        if let serverBounds,
-           abs(newFrame.minX - serverBounds.minX) <= 1, abs(newFrame.minY - serverBounds.minY) <= 1,
-           abs(newFrame.width - serverBounds.width) <= 1, abs(newFrame.height - serverBounds.height) <= 1 {
+        if let serverBounds, BorderRules.appAgrees(frame: newFrame, withServer: serverBounds) {
             checkedServerBounds = serverBounds
         } else {
             checkedServerBounds = nil
@@ -395,8 +427,14 @@ class BorderManager: ObservableObject {
         scheduleUpdateBorder()
     }
 
+    /// Hide the border. The requests still waiting were asked for before this, so they go too.
     /// - Parameter reason: why it was hidden. Only logged when the border was actually showing
     func hideBorder(reason: String = #function) {
+        updateRequests.cancelAll()
+        hide(reason: reason)
+    }
+
+    private func hide(reason: String) {
         if borderWindow?.isVisible == true {
             PerfLog.event("border: hidden (\(reason), was on #\(currentWindowID.map(String.init) ?? "-"))")
         }
@@ -405,6 +443,7 @@ class BorderManager: ObservableObject {
         currentWindow = nil
         currentWindowID = nil
         checkedServerBounds = nil
+        placementCount += 1
     }
 
     /// "x,y w×h" with integer values, for log lines

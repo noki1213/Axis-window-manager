@@ -217,7 +217,7 @@ class WorkspaceManager {
 	/// The window joins the destination and the screen switches there with it, so it stays in view.
 	/// The workspace it left is dropped when it became empty.
 	private func moveFocusedWindow(to target: WorkspaceTarget, number: Int, on screen: NSScreen) {
-		guard let focusedID = accessibilityManager.getFocusedWindowID(), state.isTracked(focusedID),
+		guard let focusedID = accessibilityManager.getFocusedWindowID("moveToWorkspace"), state.isTracked(focusedID),
 			  let key = monitorKey(for: screen) else { return }
 
 		coordinator.beginTransition()
@@ -325,15 +325,22 @@ class WorkspaceManager {
 
 	// MARK: - Focused monitor
 
-	/// Return the focused monitor's workspace number (used for the menu bar display)
-	func currentWorkspaceForFocusedScreen() -> Int {
-		guard let screen = focusedScreen() else { return 0 }
-		return currentWorkspace(on: screen)
+	/// Reads the focused monitor's workspace number for the menu bar display. The focused window is
+	/// read off the main thread; `completion` runs on the main thread once it is known.
+	func readCurrentWorkspaceForFocusedScreen(completion: @escaping (Int) -> Void) {
+		accessibilityManager.readFocusedWindow("menuBar") { [weak self] read in
+			guard let self else { return }
+			completion(self.focusedScreen(holding: read.window).map { self.currentWorkspace(on: $0) } ?? 0)
+		}
 	}
 
 	/// Get the focused monitor: the one holding the focused window, else the one under the mouse
 	func focusedScreen() -> NSScreen? {
-		if let focusedWindow = accessibilityManager.getFocusedWindow(),
+		focusedScreen(holding: accessibilityManager.getFocusedWindow("focusedScreen"))
+	}
+
+	private func focusedScreen(holding focusedWindow: WindowInfo?) -> NSScreen? {
+		if let focusedWindow,
 		   let screen = NSScreen.screens.first(where: { $0.frame.contains(focusedWindow.centerInScreenCoordinates) }) {
 			return screen
 		}

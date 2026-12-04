@@ -24,40 +24,24 @@ struct WindowInfo: Identifiable, Equatable {
     /// Whether it has a close button (used to supplement standard-window detection)
     var hasCloseButton: Bool
     
+    /// A handle with the facts the window's app reports now (several Accessibility calls); nil
+    /// when the element has no window ID.
     init?(axElement: AXUIElement, app: NSRunningApplication) {
-        // Window elements don't inherit the application element's timeout, so
-        // Set a timeout so the main thread doesn't block on a slow-responding app.
-        // Too short and it cuts off slow-responding apps (measured: Arc at 100-135ms), and
-        // because that window would be treated as if it didn't exist, breaking the layout,
-        // Set with margin above the worst measured value
-        AXUIElementSetMessagingTimeout(axElement, 0.3)
-        
-        self.axElement = axElement
-        self.app = app
-        
-        // Get the window ID
-        var windowID: CGWindowID = 0
-        let idResult = _AXUIElementGetWindow(axElement, &windowID)
-        guard idResult == .success, windowID != 0 else {
-            return nil
-        }
-        self.id = windowID
-        
-        // Get the title
-        self.title = Self.getString(from: axElement, attribute: kAXTitleAttribute) ?? ""
-        
-        // Get the frame
-        self.frame = Self.getFrame(from: axElement) ?? .zero
-
-        // Subrole
-        self.subrole = Self.getString(from: axElement, attribute: kAXSubroleAttribute)
-
-        // Whether it has a close button (used to detect windows like PowerPoint's with a non-standard subrole)
-        var closeButtonRef: CFTypeRef?
-        let closeResult = AXUIElementCopyAttributeValue(axElement, kAXCloseButtonAttribute as CFString, &closeButtonRef)
-        self.hasCloseButton = (closeResult == .success && closeButtonRef != nil)
+        guard let facts = WindowAXFacts.read(axElement) else { return nil }
+        self.init(axFacts: facts, app: app)
     }
-    
+
+    /// A handle from facts just read from the window's element.
+    init(axFacts: WindowAXFacts, app: NSRunningApplication) {
+        self.id = axFacts.id
+        self.axElement = axFacts.element
+        self.app = app
+        self.title = axFacts.title
+        self.frame = axFacts.frame
+        self.subrole = axFacts.subrole
+        self.hasCloseButton = axFacts.hasCloseButton
+    }
+
     /// A handle built from facts already known about the window, without asking the app.
     init(facts: WindowFacts, element: AXUIElement, app: NSRunningApplication) {
         // Cached elements already carry this timeout; set again so a handle can never wait for the
@@ -78,7 +62,7 @@ struct WindowInfo: Identifiable, Equatable {
     /// Read live rather than cached at init: it changes on every click, with nothing about the window list
     /// changing along with it. A panel that can never become key reads false at all times
     var isFocusedInApp: Bool {
-        Self.getBool(from: axElement, attribute: kAXFocusedAttribute) ?? false
+        WindowAXFacts.bool(of: axElement, kAXFocusedAttribute) ?? false
     }
 
     // MARK: - Equatable
@@ -245,9 +229,10 @@ struct WindowInfo: Identifiable, Equatable {
     /// Do the first check as early as possible. Too slow and the window becomes visible, causing a flicker
     private static let focusRetryDelays: [TimeInterval] = [0.008, 0.016, 0.032, 0.064, 0.12]
 
-    /// The longest focus() goes on checking and retrying. This runs on the main thread, and every call
-    /// to an app that does not answer waits out the messaging timeout, so a window of such an app
-    /// must not keep the main thread busy for long (nothing else, like hiding the old workspace, runs meanwhile)
+    /// The longest focus() goes on checking and retrying. The checks ask the frontmost app off the
+    /// main thread, but a retry writes to the window's app on the main thread, and every call to an
+    /// app that does not answer waits out the messaging timeout, so a window of such an app must not
+    /// keep the retries going for long
     private static let focusVerifyBudget: TimeInterval = 0.5
 
     /// With less of the budget left than this a read would only time out, so the check stops instead
@@ -283,28 +268,39 @@ struct WindowInfo: Identifiable, Equatable {
                 return
             }
 
-            // Do nothing if focus has already moved as intended
-            switch AccessibilityManager.shared.readFocusedWindowID(timeout: min(0.3, remaining)) {
-            case .window(let focusedID) where focusedID == self.id:
-                if PerfLog.enabled {
-                    let elapsed = CFAbsoluteTimeGetCurrent() - focusStart
-                    PerfLog.logf("WindowInfo.verifyFocus: succeeded on check %d (%.1fms)", attempt + 1, elapsed * 1000)
+            AccessibilityManager.shared.readFocusedWindowID("verifyFocus", timeout: min(0.3, remaining)) { read in
+                // Another window may have been focused while the app was asked
+                guard generation == Self.focusGeneration else {
+                    giveUp("stopped, another window was focused since")
+                    return
                 }
-                PerfLog.reportKeyPressToFocusConfirmed(claimedKeyPress)
-                return
-            case .timedOut:
-                giveUp("gave up, the app did not answer")
-                return
-            case .window, .noWindow:
-                break
-            }
 
-            // Some apps don't respond to raising via AX, so also call activate() from the second attempt onward
-            guard self.applyFocusOnce(useAppActivate: attempt >= 1) else {
-                giveUp("gave up, the app did not answer")
-                return
+                // Do nothing if focus has already moved as intended
+                switch read {
+                case .window(let focusedID) where focusedID == self.id:
+                    if PerfLog.enabled {
+                        let elapsed = CFAbsoluteTimeGetCurrent() - focusStart
+                        PerfLog.logf("WindowInfo.verifyFocus: succeeded on check %d (%.1fms)", attempt + 1, elapsed * 1000)
+                    }
+                    PerfLog.reportKeyPressToFocusConfirmed(claimedKeyPress)
+                    return
+                case .timedOut:
+                    giveUp("gave up, the app did not answer")
+                    return
+                case .window, .noWindow:
+                    break
+                }
+
+                // Some apps don't respond to raising via AX, so also call activate() from the second attempt onward
+                let answered = PerfLog.measure("WindowInfo.verifyFocus retry", threshold: 0.005) {
+                    self.applyFocusOnce(useAppActivate: attempt >= 1)
+                }
+                guard answered else {
+                    giveUp("gave up, the app did not answer")
+                    return
+                }
+                self.verifyFocus(attempt: attempt + 1, generation: generation, focusStart: focusStart, claimedKeyPress: claimedKeyPress)
             }
-            self.verifyFocus(attempt: attempt + 1, generation: generation, focusStart: focusStart, claimedKeyPress: claimedKeyPress)
         }
     }
 
@@ -313,64 +309,13 @@ struct WindowInfo: Identifiable, Equatable {
     /// app did not answer); the frame is then zero.
     @discardableResult
     mutating func refreshFrame() -> Bool {
-        let current = Self.getFrame(from: axElement)
+        let current = WindowAXFacts.frame(of: axElement)
         self.frame = current ?? .zero
         return current != nil
     }
-    
-    // MARK: - Private Helpers
-    
-    private static func getString(from element: AXUIElement, attribute: String) -> String? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard result == .success else { return nil }
-        return value as? String
-    }
-    
-    private static func getBool(from element: AXUIElement, attribute: String) -> Bool? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard result == .success else { return nil }
-        return (value as? NSNumber)?.boolValue
-    }
-    
-    private static func getFrame(from element: AXUIElement) -> CGRect? {
-        guard let position = getPosition(from: element),
-              let size = getSize(from: element) else {
-            return nil
-        }
-        return CGRect(origin: position, size: size)
-    }
-    
-    private static func getPosition(from element: AXUIElement) -> CGPoint? {
-        var positionRef: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef)
-        guard result == .success, let positionValue = positionRef,
-              CFGetTypeID(positionValue) == AXValueGetTypeID() else { return nil }
-        
-        var position = CGPoint.zero
-        AXValueGetValue(unsafeDowncast(positionValue, to: AXValue.self), .cgPoint, &position)
-        return position
-    }
-    
-    private static func getSize(from element: AXUIElement) -> CGSize? {
-        var sizeRef: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef)
-        guard result == .success, let sizeValue = sizeRef,
-              CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
-        
-        var size = CGSize.zero
-        AXValueGetValue(unsafeDowncast(sizeValue, to: AXValue.self), .cgSize, &size)
-        return size
-    }
-
 }
 
 // MARK: - Private API Declaration
-
-/// A private API for getting the Window ID
-@_silgen_name("_AXUIElementGetWindow")
-func _AXUIElementGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 /// A set of private APIs for raising a process and designating which window to bring to the front, at the same time.
 ///

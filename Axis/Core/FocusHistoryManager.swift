@@ -79,8 +79,8 @@ class FocusHistoryManager: ObservableObject {
 	/// switching to its workspace if needed. Pressing it again returns to where it started.
 	func jumpBack() {
 		let workspaces = WorkspaceManager.shared
-		let focused = AccessibilityManager.shared.getFocusedWindow()
-		let leavingID = focused.flatMap { workspaces.isWindowInAnyWorkspace($0.id) ? $0.id : nil } ?? currentID
+		let focusedID = AccessibilityManager.shared.getFocusedWindowID("focusBack")
+		let leavingID = focusedID.flatMap { workspaces.isWindowInAnyWorkspace($0) ? $0 : nil } ?? currentID
 		if let leavingID {
 			remember(leavingID)
 		}

@@ -233,7 +233,7 @@ class TilingEngine: ObservableObject {
             return focusWindowFromCursorScreen(cursorScr, direction: direction)
         }
 
-        guard let focusedWindow = accessibilityManager.getFocusedWindow() else {
+        guard let focusedWindow = accessibilityManager.getFocusedWindow("moveFocus") else {
             return nil
         }
 
@@ -415,20 +415,24 @@ class TilingEngine: ObservableObject {
         return entryWindow(in: columns, direction: direction)
     }
 
+    /// Counts the requests to move the cursor to a window: the frame of each is read off the main
+    /// thread, and only the latest request moves the cursor when its answer is back
+    private var cursorMoveCount = 0
+
     /// Move the mouse cursor to the window's center
     func moveCursorToWindow(_ window: WindowInfo) {
+        cursorMoveCount += 1
+        let count = cursorMoveCount
         // Move after a short delay (waiting for the window's position change to take effect)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            // Get the window's current position
-            var windowCopy = window
-            // A window that closed meanwhile has no place to move the cursor to
-            guard windowCopy.refreshFrame() else { return }
+            // Get the window's current position from its app
+            AccessibilityManager.shared.readFrame(of: window, "moveCursor") { read in
+                // A window that closed meanwhile has no place to move the cursor to
+                guard count == self.cursorMoveCount, case .frame(let frame) = read else { return }
 
-            let centerX = windowCopy.frame.midX
-            let centerY = windowCopy.frame.midY
-
-            // CGWarpMouseCursorPosition uses a top-left origin, so it can be used as-is
-            CGWarpMouseCursorPosition(CGPoint(x: centerX, y: centerY))
+                // CGWarpMouseCursorPosition uses a top-left origin, so it can be used as-is
+                CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
+            }
         }
     }
 
@@ -445,7 +449,7 @@ class TilingEngine: ObservableObject {
     /// Move the window in the given direction (rearrange its placement): left and right swap whole
     /// columns, up and down swap it within its column; at the edge it moves to the next monitor
     func moveWindow(direction: Direction) {
-        guard let currentWindow = accessibilityManager.getFocusedWindow() else { return }
+        guard let currentWindow = accessibilityManager.getFocusedWindow("moveWindow") else { return }
         var result = ColumnMoveResult.none
         coordinator.perform("move") { state in
             result = state.moveWindow(currentWindow.id, direction.moveDirection)
@@ -463,7 +467,7 @@ class TilingEngine: ObservableObject {
     /// - If it's alone in its column: merge onto the end of the neighboring column in the given direction (attach). Do nothing if there's no neighboring column
     func stepMoveWindow(direction: Direction) {
         guard direction == .left || direction == .right else { return }
-        guard let currentWindow = accessibilityManager.getFocusedWindow() else { return }
+        guard let currentWindow = accessibilityManager.getFocusedWindow("stepMoveWindow") else { return }
         var moved = false
         coordinator.perform("step move") { state in
             moved = state.stepMove(currentWindow.id, direction.moveDirection)
@@ -478,7 +482,7 @@ class TilingEngine: ObservableObject {
 
     /// Put every window back into its own column (reset the vertical split). Zen mode ends with it.
     func resetToSingleWindowColumns() {
-        guard let focusedWindow = accessibilityManager.getFocusedWindow(),
+        guard let focusedWindow = accessibilityManager.getFocusedWindow("resetLayout"),
               let screen = getScreen(for: focusedWindow),
               let workspace = activeWorkspace(on: screen) else {
             ZenModeManager.shared.exit(reason: .layoutReset)
@@ -557,7 +561,7 @@ class TilingEngine: ObservableObject {
             resized = state.resizeColumnGap(in: workspace, at: columnIndex, delta: delta)
         }
         if resized {
-            moveBorderToSlot(of: accessibilityManager.getFocusedWindow()?.id)
+            moveBorderToSlot(of: accessibilityManager.getFocusedWindowID("resizeGap"))
         }
     }
 
@@ -574,7 +578,7 @@ class TilingEngine: ObservableObject {
             resized = state.resizeRowGap(in: workspace, column: columnIndex, row: rowIndex, delta: delta)
         }
         if resized {
-            moveBorderToSlot(of: accessibilityManager.getFocusedWindow()?.id)
+            moveBorderToSlot(of: accessibilityManager.getFocusedWindowID("resizeGap"))
         }
     }
 
@@ -584,15 +588,15 @@ class TilingEngine: ObservableObject {
     /// the neighboring columns
     /// - Parameter increase: true to grow, false to shrink
     func resizeCurrentWindow(increase: Bool) {
-        guard let focusedWindow = accessibilityManager.getFocusedWindow() else { return }
+        guard let focusedID = accessibilityManager.getFocusedWindowID("resizeWindow") else { return }
         var resized = false
         coordinator.perform("resize") { state in
-            resized = state.resizeWindow(focusedWindow.id, increase: increase)
+            resized = state.resizeWindow(focusedID, increase: increase)
         }
         guard resized else { return }
 
         // Update the border
-        moveBorderToSlot(of: focusedWindow.id)
+        moveBorderToSlot(of: focusedID)
         BorderManager.shared.updateBorder()
     }
 }

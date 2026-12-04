@@ -58,7 +58,7 @@ class WindowPaletteManager {
 	/// and the cards follow when a title changed meanwhile.
 	func startPalette() {
 		// Get the currently focused window's ID before opening the palette
-		let focusedWindowID = accessibilityManager.getFocusedWindow()?.id
+		let focusedWindowID = accessibilityManager.getFocusedWindowID("palette")
 
 		displays = collectDisplays()
 
@@ -455,10 +455,12 @@ class WindowPaletteManager {
 		DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
 			window.focus()
 
-			// Move the mouse cursor to the center of the window, where the switch put it
-			var current = window
-			if current.refreshFrame() {
-				CGWarpMouseCursorPosition(CGPoint(x: current.frame.midX, y: current.frame.midY))
+			// Move the mouse cursor to the center of the window, where the switch put it (as its
+			// app reports, read off the main thread)
+			AccessibilityManager.shared.readFrame(of: window, "paletteCursor") { read in
+				if case .frame(let frame) = read {
+					CGWarpMouseCursorPosition(CGPoint(x: frame.midX, y: frame.midY))
+				}
 			}
 
 			// Update the border

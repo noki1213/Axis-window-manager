@@ -28,6 +28,13 @@ final class FocusFollower {
 	/// it never takes the screen to another workspace.
 	private var pendingDuringTransition = false
 	private var decisionWork: DispatchWorkItem?
+	/// Counts the times the focus situation changed under a follow (a later focus change, a switch
+	/// by a command, an app followed to its workspace). A follow reads the focused window off the
+	/// main thread first; when the count moved meanwhile, it was decided for a situation that is over
+	private var followCount = 0
+	/// The same for an app that came to the front: a later activation or a switch by a command
+	/// ends what an earlier one started
+	private var activationCount = 0
 	/// Windows that just opened, focused a moment later unless they turn out to take the place of
 	/// a closed one.
 	private var openedWindows: Set<WindowID> = []
@@ -100,6 +107,7 @@ final class FocusFollower {
 			// A switch by a command takes care of focus itself; a change waiting from before it is stale.
 			if cause == .command {
 				cancelPending()
+				activationCount += 1
 			}
 		case .zenEnded, .returnFocus:
 			break
@@ -143,6 +151,7 @@ final class FocusFollower {
 	// MARK: - Decisions
 
 	private func expect(_ context: FollowContext, duringTransition: Bool) {
+		followCount += 1
 		pending = context
 		pendingDuringTransition = duringTransition
 		decide()
@@ -182,16 +191,21 @@ final class FocusFollower {
 	}
 
 	private func cancelPending() {
+		followCount += 1
 		pending = nil
 		decisionWork?.cancel()
 		decisionWork = nil
 	}
 
 	/// The decision was made on the focus the coordinator last read; it is followed only while the
-	/// window still has focus.
+	/// window still has focus. That is read from the frontmost app off the main thread, and followed
+	/// when nothing else happened to focus meanwhile.
 	private func follow(_ windowID: WindowID, into workspace: WorkspaceID) {
-		guard AccessibilityManager.shared.getFocusedWindowID() == windowID else { return }
-		WorkspaceManager.shared.switchWorkspace(to: workspace, focusWindowID: windowID)
+		let count = followCount
+		AccessibilityManager.shared.readFocusedWindowID("follow") { [weak self] read in
+			guard let self, count == self.followCount, read == .window(windowID) else { return }
+			WorkspaceManager.shared.switchWorkspace(to: workspace, focusWindowID: windowID)
+		}
 	}
 
 	/// The tracked window under the mouse pointer, the frontmost one where windows overlap.
@@ -272,15 +286,36 @@ final class FocusFollower {
 		}
 	}
 
+	/// Finds the activated app's window to follow: its focused window when that is in a workspace,
+	/// else the first of its windows that is. Both are read from the app off the main thread.
 	private func followActivatedApp(_ pid: PID) {
-		let state = coordinator.state
-		var target: WindowID?
-		if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-		   let focused = AccessibilityManager.shared.getFocusedWindowID(), state.record(focused)?.workspace != nil {
-			target = focused
-		} else {
-			target = AccessibilityManager.shared.getWindows(forPID: pid).first { state.record($0.id)?.workspace != nil }?.id
+		activationCount += 1
+		let count = activationCount
+		let access = AccessibilityManager.shared
+		let followFirstWindow = { [weak self] in
+			access.readWindowIDs(forPID: pid, "appActivated") { ids in
+				guard let self, count == self.activationCount else { return }
+				let state = self.coordinator.state
+				self.followActivated(ids.first { state.record($0)?.workspace != nil })
+			}
 		}
+		guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+			followFirstWindow()
+			return
+		}
+		access.readFocusedWindowID("appActivated") { [weak self] read in
+			guard let self, count == self.activationCount else { return }
+			if case .window(let focused) = read, self.coordinator.state.record(focused)?.workspace != nil {
+				self.followActivated(focused)
+			} else {
+				followFirstWindow()
+			}
+		}
+	}
+
+	/// Brings the workspace of the activated app's window on screen when it is out of sight.
+	private func followActivated(_ target: WindowID?) {
+		let state = coordinator.state
 		guard let target, let record = state.record(target), let workspace = record.workspace,
 		      !state.isActive(workspace)
 		else { return }

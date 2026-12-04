@@ -34,7 +34,7 @@ class ZenModeManager {
 
     /// Centre the focused window; the other windows of its workspace leave the screen
     private func enter() {
-        guard let focusedWindow = AccessibilityManager.shared.getFocusedWindow() else { return }
+        guard let focusedWindow = AccessibilityManager.shared.getFocusedWindow("zen") else { return }
         let id = focusedWindow.id
         guard coordinator.state.visibility(id) == .visible else {
             let state = coordinator.state.visibility(id)?.logName ?? "not tracked"
