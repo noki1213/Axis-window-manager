@@ -363,8 +363,16 @@ class BorderManager: ObservableObject {
             borderWindow.setFrame(expectedBorderRect, display: true)
             borderView?.frame = NSRect(origin: .zero, size: expectedBorderRect.size)
         }
-        // The border is on the window as its app reports it: nothing to read until it moves
-        checkedServerBounds = serverBounds
+        // The border is on the window as its app reports it. Nothing to read until the window
+        // moves, unless the app has not caught up with the window server yet: then the next
+        // check reads it again
+        if let serverBounds,
+           abs(newFrame.minX - serverBounds.minX) <= 1, abs(newFrame.minY - serverBounds.minY) <= 1,
+           abs(newFrame.width - serverBounds.width) <= 1, abs(newFrame.height - serverBounds.height) <= 1 {
+            checkedServerBounds = serverBounds
+        } else {
+            checkedServerBounds = nil
+        }
     }
     
     private func calculateBorderRect(for windowFrame: CGRect) -> CGRect {
