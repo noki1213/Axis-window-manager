@@ -160,6 +160,13 @@ final class WindowServerWatcher {
 
 	private(set) var isMissionControlActive = false
 
+	/// The window whose bounds every tick keeps, and where the last tick saw it (nil when the
+	/// list did not have it).
+	private var followedWindow: WindowID?
+	private var followedBounds: (bounds: CGRect, at: Time)?
+	/// Bounds older than this many ticks are not handed out: the watcher is paused or held up.
+	private static let followedBoundsTicks: Double = 3
+
 	static let tickInterval: TimeInterval = 0.05
 	/// Per app, how often scans may be requested for untracked or missing windows.
 	private static let appSignalInterval: TimeInterval = 1.0
@@ -206,6 +213,21 @@ final class WindowServerWatcher {
 		timer?.cancel()
 		timer = nil
 		isMissionControlActive = false
+		followedWindow = nil
+		followedBounds = nil
+	}
+
+	/// The bounds the last tick saw for `id`, and the window every following tick keeps the bounds
+	/// of. One window at a time: asking for another one starts over. Nil until a tick has seen the
+	/// window, when the list no longer has it, and when no tick ran lately.
+	func bounds(of id: WindowID, now: Time) -> CGRect? {
+		guard followedWindow == id else {
+			followedWindow = id
+			followedBounds = nil
+			return nil
+		}
+		guard let seen = followedBounds, now - seen.at <= Self.tickInterval * Self.followedBoundsTicks else { return nil }
+		return seen.bounds
 	}
 
 	// MARK: - Tick
@@ -220,6 +242,7 @@ final class WindowServerWatcher {
 		var layerZero: [(id: WindowID, pid: PID)] = []
 		var dockWindows: [[String: Any]] = []
 		var hiddenBounds: [WindowID: CGRect] = [:]
+		var followed: CGRect?
 		for index in 0..<CFArrayGetCount(list) {
 			guard let pointer = CFArrayGetValueAtIndex(list, index) else { continue }
 			let dictionary = Unmanaged<CFDictionary>.fromOpaque(pointer).takeUnretainedValue()
@@ -237,7 +260,11 @@ final class WindowServerWatcher {
 			if context.onScreen[id]?.isHidden == true, let bounds = WindowListEntry.bounds(dictionary) {
 				hiddenBounds[id] = bounds
 			}
+			if id == followedWindow {
+				followed = WindowListEntry.bounds(dictionary)
+			}
 		}
+		followedBounds = followed.map { ($0, now) }
 
 		let missionControlActive = Self.missionControlShowing(in: dockWindows)
 		if missionControlActive != isMissionControlActive {

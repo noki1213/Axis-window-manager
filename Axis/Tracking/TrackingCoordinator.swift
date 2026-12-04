@@ -44,6 +44,13 @@ final class TrackingCoordinator {
 		watcher.isMissionControlActive
 	}
 
+	/// Where the window server last showed a window, from the watcher's own reads of the window
+	/// list (nothing is asked for it). Nil until a tick after the first call has seen the window,
+	/// and when the last sight of it is no longer fresh.
+	func onScreenBounds(of id: WindowID) -> CGRect? {
+		watcher.bounds(of: id, now: Self.uptime())
+	}
+
 	/// Whether a workspace switch is still settling: its windows are on their way and focus is
 	/// changing hands, so hover focus and focus following hold off.
 	var isInTransition: Bool {

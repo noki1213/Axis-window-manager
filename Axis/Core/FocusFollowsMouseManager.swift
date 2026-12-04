@@ -290,10 +290,13 @@ class FocusFollowsMouseManager: ObservableObject {
 				// Unmatched means it's a panel outside AX management (e.g. a CleanShot X preview), so
 				// Return nil without searching further back. Silencing focus-follows-mouse while the mouse is over it is correct, and
 				// Searching further back here would let focus jump to the tile underneath
-				let appWindows = PerfLog.measure("FFM.topmostWindowAt/getWindowsForPID", threshold: 0.005) {
-					AccessibilityManager.shared.getWindows(forPID: pid)
+				// A tracked window is already known: its app is not asked, so an app that is busy
+				// does not hold up the main thread just because the pointer came to rest on it
+				let known = TrackingCoordinator.shared.windowInfo(windowID)
+				let found = known ?? PerfLog.measure("FFM.topmostWindowAt/getWindowsForPID", threshold: 0.005) {
+					AccessibilityManager.shared.getWindows(forPID: pid).first(where: { $0.id == windowID })
 				}
-				guard let window = appWindows.first(where: { $0.id == windowID }) else { return nil }
+				guard let window = found else { return nil }
 
 				// A background app's HUD/toast panel (non-activating, so it can never become the focused window)
 				// must not be focused: activating its app only makes focus fetching fail until the user

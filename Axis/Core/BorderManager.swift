@@ -45,6 +45,12 @@ class BorderManager: ObservableObject {
     private var frameCheckPausedUntil: TimeInterval = 0
     private static let busyAppRecheckInterval: TimeInterval = 2
 
+    /// The bordered window's bounds on the window server when its frame was last read from its
+    /// app and the border matched it. While they stay the same the window has not moved, so the
+    /// app is not asked again: a read of a busy app makes the main thread wait, 20 times a second.
+    /// Nil after the border was placed anew, so every placement is checked against the app once
+    private var checkedServerBounds: CGRect?
+
     /// Whether to draw the border dashed. Since the border window is recreated on every focus move,
     /// State is held here and reflected in the view both at creation and on switches
     private var isDashed = false
@@ -195,6 +201,7 @@ class BorderManager: ObservableObject {
 
         self.currentWindow = focusedWindow
         self.currentWindowID = focusedWindow.id
+        checkedServerBounds = nil
 
         // The focused window changed = it left the empty monitor
         if windowChanged {
@@ -284,12 +291,27 @@ class BorderManager: ObservableObject {
         guard let currentWindow = currentWindow,
               let borderWindow = borderWindow,
               borderWindow.isVisible else { return }
-        guard ProcessInfo.processInfo.systemUptime >= frameCheckPausedUntil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= frameCheckPausedUntil else { return }
+
+        // The window list the tracking already reads says whether the window moved, without the
+        // app. When it has nothing on the window (tracking paused, the window off screen) the app
+        // is read as before
+        let serverBounds = TrackingCoordinator.shared.onScreenBounds(of: currentWindow.id)
+        if let serverBounds, serverBounds == checkedServerBounds { return }
 
         var positionRef: CFTypeRef?
         var sizeRef: CFTypeRef?
 
         let axElement = currentWindow.axElement
+
+        let readStart = CFAbsoluteTimeGetCurrent()
+        defer {
+            let readElapsed = CFAbsoluteTimeGetCurrent() - readStart
+            if PerfLog.enabled && readElapsed >= 0.005 {
+                PerfLog.logf("Border.checkWindowFrame: %.1fms", readElapsed * 1000)
+            }
+        }
 
         let posResult = AXUIElementCopyAttributeValue(axElement, kAXPositionAttribute as CFString, &positionRef)
         // The app is busy, not gone: the border stays where it is. Each read of such an app makes the
@@ -335,11 +357,14 @@ class BorderManager: ObservableObject {
         if dx > 15 || dy > 15 || dw > 15 || dh > 15 {
             // Large position/size changes (window moves, resizes) are followed with a slide animation
             scheduleUpdateBorder()
+            return
         } else if dx > 1 || dy > 1 || dw > 1 || dh > 1 {
             // Correct small position drift (1-14px) immediately
             borderWindow.setFrame(expectedBorderRect, display: true)
             borderView?.frame = NSRect(origin: .zero, size: expectedBorderRect.size)
         }
+        // The border is on the window as its app reports it: nothing to read until it moves
+        checkedServerBounds = serverBounds
     }
     
     private func calculateBorderRect(for windowFrame: CGRect) -> CGRect {
@@ -371,6 +396,7 @@ class BorderManager: ObservableObject {
         borderWindow?.orderOut(nil)
         currentWindow = nil
         currentWindowID = nil
+        checkedServerBounds = nil
     }
 
     /// "x,y w×h" with integer values, for log lines
