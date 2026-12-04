@@ -23,6 +23,8 @@ final class SystemSignals {
 	private var sink: Sink?
 	private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 	private var mouseMonitors: [Any] = []
+	/// The Dock's auto-hide setting when it was last read, to tell its changes from other Dock settings.
+	private var dockHidesItself = false
 
 	init() {}
 
@@ -49,9 +51,23 @@ final class SystemSignals {
 		let distributed = DistributedNotificationCenter.default()
 		observe(distributed, Notification.Name("com.apple.screenIsLocked"), .screenLocked)
 		observe(distributed, Notification.Name("com.apple.screenIsUnlocked"), .screenUnlocked)
-		// The Dock's settings decide how much of a screen windows may fill; a change of them
-		// does not always come with a screen-parameters notification.
-		observe(distributed, Notification.Name("com.apple.dock.prefchanged"), .screenParametersChanged)
+		// Whether the Dock hides itself decides how much of a screen windows may fill, and a change
+		// of it does not always come with a screen-parameters notification. The Dock posts this for
+		// every setting (dragging its size slider posts it over and over), so only a change of
+		// auto-hide is passed on.
+		dockHidesItself = DisplayReader.dockHidesItself()
+		let dockToken = distributed.addObserver(
+			forName: Notification.Name("com.apple.dock.prefchanged"), object: nil, queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				guard let self else { return }
+				let hides = DisplayReader.dockHidesItself()
+				guard hides != self.dockHidesItself else { return }
+				self.dockHidesItself = hides
+				self.emit(.screenParametersChanged)
+			}
+		}
+		observers.append((distributed, dockToken))
 
 		// The global monitor sees mouse-ups over other apps only; the local one adds Axis's own
 		// windows, so a press that started over them is released too.

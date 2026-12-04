@@ -97,7 +97,7 @@ enum DisplayReader {
 
 	/// Whether the Dock is set to hide and show automatically. Read from the Dock's preferences
 	/// each time: the value cached in this process goes stale when the setting changes.
-	private static func dockHidesItself() -> Bool {
+	static func dockHidesItself() -> Bool {
 		let dock = "com.apple.dock" as CFString
 		CFPreferencesAppSynchronize(dock)
 		return CFPreferencesGetAppBooleanValue("autohide" as CFString, dock, nil)
