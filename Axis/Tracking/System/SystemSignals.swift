@@ -49,6 +49,9 @@ final class SystemSignals {
 		let distributed = DistributedNotificationCenter.default()
 		observe(distributed, Notification.Name("com.apple.screenIsLocked"), .screenLocked)
 		observe(distributed, Notification.Name("com.apple.screenIsUnlocked"), .screenUnlocked)
+		// The Dock's settings decide how much of a screen windows may fill; a change of them
+		// does not always come with a screen-parameters notification.
+		observe(distributed, Notification.Name("com.apple.dock.prefchanged"), .screenParametersChanged)
 
 		// The global monitor sees mouse-ups over other apps only; the local one adds Axis's own
 		// windows, so a press that started over them is released too.

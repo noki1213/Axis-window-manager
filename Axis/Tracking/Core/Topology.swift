@@ -240,7 +240,11 @@ nonisolated extension TrackingState {
 
 		// Log reconciliation summary.
 		let beforeText = oldOrder.map { describeMonitor($0) }.joined(separator: ", ")
-		let afterText = monitorOrder.map { describeMonitor($0) }.joined(separator: ", ")
+		// The area windows may fill goes with each monitor: a change of it alone is worth a line.
+		let afterText = monitorOrder.map { key in
+			let area = monitors[key].map { " (\(Self.describeFrame($0.visibleFrame)))" } ?? ""
+			return describeMonitor(key) + area
+		}.joined(separator: ", ")
 		let keptText = change.kept.map { describeMonitor($0) }.joined(separator: ", ")
 		let restoredText = change.restored.map { describeMonitor($0) }.joined(separator: ", ")
 		let adoptedText = change.adopted.keys.sorted().map { "\(describeMonitor($0)): \(describeMonitor(change.adopted[$0]!))" }.joined(separator: ", ")

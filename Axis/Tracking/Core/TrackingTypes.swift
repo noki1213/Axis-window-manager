@@ -202,7 +202,7 @@ nonisolated struct DisplayFacts: Equatable, Sendable {
 	var displayID: UInt32
 	var name: String
 	var frame: CGRect
-	/// The frame minus the menu bar and the Dock.
+	/// The frame minus the menu bar and a Dock that stays on screen.
 	var visibleFrame: CGRect
 	var isPrimary: Bool
 

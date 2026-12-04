@@ -38,6 +38,7 @@ exit(runTests([
 	TestSuite("Visibility", visibilityTests),
 	TestSuite("Layout", layoutTests),
 	TestSuite("ScreenFlip", screenFlipTests),
+	TestSuite("ScreenArea", screenAreaTests),
 	TestSuite("Planner", plannerTests),
 	TestSuite("Topology", topologyTests),
 	TestSuite("Scenario", scenarioTests),

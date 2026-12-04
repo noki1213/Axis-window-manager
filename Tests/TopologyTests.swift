@@ -345,5 +345,16 @@ let topologyTests: [TestCase] = [
 		expectEqual(state.monitors[builtInKey]?.negativeCount, 1)
 		expectEqual(state.testActive("BuiltIn"), originalRow[2])
 		expectInvariants(state)
+	},
+
+	TestCase("the topology line shows the area windows may fill, so a change of it alone reads differently") {
+		var state = testState([testDisplay("Main", primary: true)])
+		_ = state.drainLog()
+		state.reconcileTopology([testDisplay("Main", primary: true)], now: 1.0)
+		let full = state.drainLog().map(\.message).last { $0.hasPrefix("topology: ") }
+		state.reconcileTopology([testDisplay("Main", dock: 96, primary: true)], now: 2.0)
+		let short = state.drainLog().map(\.message).last { $0.hasPrefix("topology: ") }
+		expect(full?.contains("after [Main (0,25 1440x875)]") == true, "full area: \(full ?? "nil")")
+		expect(short?.contains("after [Main (0,25 1440x779)]") == true, "short area: \(short ?? "nil")")
 	}
 ]

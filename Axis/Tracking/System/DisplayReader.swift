@@ -5,6 +5,7 @@
 //  Turns the connected screens into display facts. A display is identified by its UUID, which
 //  survives reconnects and display-ID changes (the numeric ID does not), and every frame is
 //  converted to global top-left coordinates, the space the core and the Accessibility API share.
+//  The visible frame leaves no room for a Dock that hides itself (see ScreenArea).
 //
 
 import Foundation
@@ -76,17 +77,30 @@ enum DisplayReader {
 		}
 
 		let keys = uniqueKeys(baseKeys: raw.map(\.baseKey), displayIDs: raw.map(\.displayID))
+		let dockHidesItself = dockHidesItself()
 
 		return raw.enumerated().map { index, entry in
+			let frame = ScreenFlip.rect(entry.screen.frame, primaryHeight: primaryHeight)
 			let facts = DisplayFacts(
 				key: MonitorKey(raw: keys[index]),
 				displayID: entry.displayID,
 				name: entry.screen.localizedName,
-				frame: ScreenFlip.rect(entry.screen.frame, primaryHeight: primaryHeight),
-				visibleFrame: ScreenFlip.rect(entry.screen.visibleFrame, primaryHeight: primaryHeight),
+				frame: frame,
+				visibleFrame: ScreenArea.usable(
+					frame: frame,
+					visibleFrame: ScreenFlip.rect(entry.screen.visibleFrame, primaryHeight: primaryHeight),
+					dockHidesItself: dockHidesItself),
 				isPrimary: CGDisplayIsMain(entry.displayID) != 0)
 			return Entry(screen: entry.screen, facts: facts)
 		}
+	}
+
+	/// Whether the Dock is set to hide and show automatically. Read from the Dock's preferences
+	/// each time: the value cached in this process goes stale when the setting changes.
+	private static func dockHidesItself() -> Bool {
+		let dock = "com.apple.dock" as CFString
+		CFPreferencesAppSynchronize(dock)
+		return CFPreferencesGetAppBooleanValue("autohide" as CFString, dock, nil)
 	}
 
 	/// Displays that report the same UUID cannot be told apart by it: the one with the lowest
