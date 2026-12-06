@@ -253,10 +253,24 @@ nonisolated extension TrackingState {
 	/// The writes that put every window back on screen when Axis quits: tiled windows into their
 	/// slots, the others at their last visible frame, sessions treated as ended.
 	func quitPlan() -> Plan {
+		restorePlan(forMonitors: nil)
+	}
+
+	/// The writes that put parked, Zen-centred, or pending-restore windows on `monitorKeys` back
+	/// into visible positions before those monitors are released (e.g. when added to `ignoredDisplays`).
+	func unparkPlan(forMonitors monitorKeys: Set<MonitorKey>) -> Plan {
+		guard !monitorKeys.isEmpty else { return Plan() }
+		return restorePlan(forMonitors: monitorKeys)
+	}
+
+	private func restorePlan(forMonitors monitorKeys: Set<MonitorKey>?) -> Plan {
 		var layouts: [WorkspaceID: [WindowID: CGRect]] = [:]
 		var actions: [PlanAction] = []
 		for id in records.keys.sorted() {
 			guard let record = records[id] else { continue }
+			if let monitorKeys {
+				guard let monitor = plannerMonitor(of: record), monitorKeys.contains(monitor) else { continue }
+			}
 			let isParked = record.visibility.isParkedKind
 			let isZenFocus = zen?.focus == id && record.visibility == .visible
 			let restoresFloat = record.visibility == .visible && record.placement != .tiled && record.pendingFloatRestore
@@ -373,6 +387,14 @@ nonisolated extension TrackingState {
 		let writable = apps[record.pid]?.unresponsiveSince == nil
 		let observed = plannerObservedFrame(id, snapshot: pass.snapshot)
 
+		// Never write frames to a window whose live frame is on an ignored display (e.g. during a
+		// command while a barrier such as Mission Control prevented ingest from retiring it yet).
+		if let observed, livenessMovedToIgnoredDisplay(record, frame: observed) {
+			plannerState.expected[id] = nil
+			plannerState.parked[id] = nil
+			return
+		}
+
 		// A window the hide command minimized comes back once it left the hide stack. Restored from
 		// the Dock it is on screen already and needs nothing.
 		if !pass.hideOnly, writable, record.visibility != .axisMinimized, plannerState.minimized.contains(id) {
@@ -479,7 +501,7 @@ nonisolated extension TrackingState {
 			CGRect(origin: ParkGeometry.parkOrigin(size: $0, visibleFrame: monitor.visibleFrame, corner: corner), size: $0)
 		}
 
-		if plannerIsOutOfSight(id, observed: observed, target: target, monitors: pass.monitors) {
+		if plannerIsOutOfSight(id, observed: observed, target: target, monitors: pass.parkingObstacles) {
 			// Out of sight does not end a run of fights: a window that comes back a moment after each
 			// park is still fighting. The run ends with the next correction that is over a fight
 			// window after the last write.

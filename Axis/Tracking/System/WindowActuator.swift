@@ -29,8 +29,11 @@ enum WindowActuator {
 	// MARK: - Plan Execution
 
 	/// Executes the actions of a plan on the main thread, running the show phase before the hide phase.
+	/// - Parameter allowIgnoredDisplays: When false (the default), refuses to write frames to windows
+	///   whose live bounds currently sit on an ignored display. Set true only when explicitly restoring
+	///   parked windows on a display that is being added to `ignoredDisplays`.
 	@discardableResult
-	static func execute(_ plan: Plan) -> [WriteResult] {
+	static func execute(_ plan: Plan, allowIgnoredDisplays: Bool = false) -> [WriteResult] {
 		var unresponsivePIDs: Set<PID> = []
 		var results: [WriteResult] = []
 
@@ -38,14 +41,14 @@ enum WindowActuator {
 			if unresponsivePIDs.contains(group.pid) {
 				continue
 			}
-			executeGroup(group, unresponsivePIDs: &unresponsivePIDs, results: &results)
+			executeGroup(group, allowIgnoredDisplays: allowIgnoredDisplays, unresponsivePIDs: &unresponsivePIDs, results: &results)
 		}
 
 		for group in plan.hide {
 			if unresponsivePIDs.contains(group.pid) {
 				continue
 			}
-			executeGroup(group, unresponsivePIDs: &unresponsivePIDs, results: &results)
+			executeGroup(group, allowIgnoredDisplays: allowIgnoredDisplays, unresponsivePIDs: &unresponsivePIDs, results: &results)
 		}
 
 		return results
@@ -68,6 +71,7 @@ enum WindowActuator {
 	/// Executes all actions for a single application group while temporarily disabling animations.
 	private static func executeGroup(
 		_ group: PlanGroup,
+		allowIgnoredDisplays: Bool,
 		unresponsivePIDs: inout Set<PID>,
 		results: inout [WriteResult]
 	) {
@@ -111,7 +115,7 @@ enum WindowActuator {
 			if unresponsivePIDs.contains(pid) {
 				break
 			}
-			let result = executeAction(action)
+			let result = executeAction(action, allowIgnoredDisplays: allowIgnoredDisplays)
 			results.append(result)
 			if result.error == AXErrorCode.cannotComplete {
 				unresponsivePIDs.insert(pid)
@@ -144,7 +148,7 @@ enum WindowActuator {
 	// MARK: - Action Execution
 
 	/// Executes a single plan action.
-	private static func executeAction(_ action: PlanAction) -> WriteResult {
+	private static func executeAction(_ action: PlanAction, allowIgnoredDisplays: Bool) -> WriteResult {
 		guard let element = ElementCache.shared.windowElement(action.window) else {
 			let target = targetRect(for: action.kind, observed: action.observed)
 			return WriteResult(
@@ -168,6 +172,48 @@ enum WindowActuator {
 				result: nil,
 				error: AXErrorCode.cannotComplete
 			)
+		}
+
+		// Last-line guard against races where a window moved onto an ignored display right before
+		// execution (or before screen-change notifications settled).
+		if !allowIgnoredDisplays, !IgnoredDisplaysStore.shared.names.isEmpty {
+			let (liveFrame, readErr) = getFrame(from: element)
+			if readErr == .cannotComplete {
+				let target = targetRect(for: action.kind, observed: action.observed)
+				return WriteResult(
+					window: action.window,
+					pid: action.pid,
+					kind: writeKind(for: action.kind),
+					target: target,
+					result: nil,
+					error: AXErrorCode.cannotComplete
+				)
+			}
+			if let checkFrame = liveFrame ?? action.observed,
+			   IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(checkFrame) {
+				let skip: Bool
+				switch action.kind {
+				case .setFrame:
+					skip = true
+				case .park:
+					// Allow relocating a parked window that was already sitting at `action.observed`
+					// overlapping the ignored display; skip if it moved there after planning.
+					skip = action.observed.map { !isCloseEnough(checkFrame, $0) } ?? true
+				case .minimize, .unminimize:
+					skip = true
+				}
+				if skip {
+					let target = targetRect(for: action.kind, observed: action.observed)
+					return WriteResult(
+						window: action.window,
+						pid: action.pid,
+						kind: writeKind(for: action.kind),
+						target: target,
+						result: checkFrame,
+						error: nil
+					)
+				}
+			}
 		}
 
 		switch action.kind {

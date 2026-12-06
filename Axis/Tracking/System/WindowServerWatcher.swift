@@ -137,6 +137,7 @@ final class WindowServerWatcher {
 		/// Tracked windows that should be in the on-screen list. Windows the window server does
 		/// not list although their app does (ghosts) stay out, or they would be reported forever.
 		var onScreen: [WindowID: Expectation] = [:]
+		/// Managed monitors plus connected ignored displays (used as parking obstacles for `isOutOfSight`).
 		var monitors: [MonitorState] = []
 		/// Frames of connected displays Axis ignores (top-left Accessibility coordinates). Layer-0
 		/// windows on these displays are skipped so the watcher neither scans nor sets them aside.

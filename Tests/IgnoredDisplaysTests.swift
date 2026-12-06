@@ -279,4 +279,161 @@ private let trackingTests: [TestCase] = [
 		expectEqual(fresh.records[2]?.workspace, ws)
 		expectInvariants(fresh)
 	},
+
+	// MARK: - Review regression tests
+
+	TestCase("activatedAppAction stays put when focused window is on an ignored display instead of falling back") {
+		let mainDisplay = testDisplay("Main", x: 0, width: 1440, height: 900, primary: true, displayID: 1)
+		let virtualDisplay = testDisplay("Virtual Display", x: 1440, width: 1920, height: 1080, primary: false, displayID: 2)
+
+		var world = ScenarioWorld(displays: [mainDisplay])
+		world.state.ignoredDisplays = ["Virtual Display"]
+		world.displays = [mainDisplay, virtualDisplay]
+		world.state.reconcileTopology(world.displays, now: world.currentTime)
+
+		// App 100 has window #1 in an inactive workspace on Main, and window #2 on Virtual Display (untracked).
+		world.addApp(pid: 100, bundleID: "com.test.app", name: "App")
+		world.addWindow(id: 1, pid: 100, title: "MainWin", frame: CGRect(x: 100, y: 100, width: 600, height: 600))
+		world.addWindow(id: 2, pid: 100, title: "VirtualWin", frame: CGRect(x: 1500, y: 100, width: 900, height: 700))
+		world.runPass()
+		world.switchWorkspace(on: testKey("Main"), to: .next)
+
+		world.expectTracked(1, true)
+		world.expectTracked(2, false)
+
+		// Focused window #2 sits on the ignored display -> must stay put, NOT fall back to #1.
+		let onIgnored = FocusRules.activatedAppAction(
+			focused: 2,
+			focusedFrame: CGRect(x: 1500, y: 100, width: 900, height: 700),
+			in: world.state
+		)
+		expectEqual(onIgnored, .stay)
+
+		// Focused window #1 is tracked in a workspace -> follow #1.
+		let onManaged = FocusRules.activatedAppAction(
+			focused: 1,
+			focusedFrame: CGRect(x: 100, y: 100, width: 600, height: 600),
+			in: world.state
+		)
+		expectEqual(onManaged, .follow(1))
+
+		// Untracked window on a managed display (or nil focused) -> fall back to first window.
+		let fallback = FocusRules.activatedAppAction(
+			focused: 99,
+			focusedFrame: CGRect(x: 200, y: 200, width: 400, height: 400),
+			in: world.state
+		)
+		expectEqual(fallback, .fallbackToFirstWindow)
+	},
+
+	TestCase("ignoring all connected displays restores parked windows and clears monitors and workspaces") {
+		let mainDisplay = testDisplay("Main", x: 0, width: 1440, height: 900, primary: true, displayID: 1)
+
+		var world = ScenarioWorld(displays: [mainDisplay])
+		world.addApp(pid: 100, bundleID: "com.test.app", name: "App")
+		world.addWindow(id: 1, pid: 100, title: "Parked", frame: CGRect(x: 100, y: 100, width: 600, height: 600))
+		world.runPass(planOptions: PlanOptions(), executePlan: true)
+
+		// Switch to an empty workspace so window #1 is parked off-screen.
+		world.advanceTime(by: 0.2)
+		world.switchWorkspace(on: testKey("Main"), to: .next)
+		world.runPass(planOptions: PlanOptions(), executePlan: true)
+		world.expectVisibility(1, .parked(.workspaceInactive))
+
+		// Unpark plan before releasing the only display must restore window #1 to a visible frame on Main.
+		let restore = world.state.unparkPlan(forMonitors: [testKey("Main")])
+		let restoreAction = restore.actions.first { $0.window == 1 }
+		if case .setFrame(let target) = restoreAction?.kind {
+			expect(mainDisplay.visibleFrame.contains(CGPoint(x: target.midX, y: target.midY)),
+				"unpark target must be visible on Main, got \(target)")
+		} else {
+			fail("expected setFrame restore action for parked window #1, got \(String(describing: restoreAction))")
+		}
+
+		// Reconciling when every connected display is ignored clears monitors, workspaces, and records.
+		let change = world.state.setIgnoredDisplays(["Main"], displays: [mainDisplay], now: world.currentTime)
+		expectEqual(change.ignored, false)
+		expectEqual(change.removed, [testKey("Main")])
+		expectEqual(world.state.monitors, [:])
+		expectEqual(world.state.monitorOrder, [])
+		expectEqual(world.state.workspaces, [:])
+		expectEqual(world.state.records, [:])
+		expectEqual(world.state.ignoredConnectedDisplays.map(\.name), ["Main"])
+		expectInvariants(world.state)
+
+		// Empty raw display list is still ignored as degenerate.
+		let degenerate = world.state.reconcileTopology([], now: world.currentTime + 1)
+		expectEqual(degenerate.ignored, true)
+	},
+
+	TestCase("syncIgnoredConnectedDisplays and planner guard prevent snap-back before topology reconcile and during missionControl") {
+		let mainDisplay = testDisplay("Main", x: 0, width: 1440, height: 900, primary: true, displayID: 1)
+		let virtualDisplay = testDisplay("Virtual Display", x: 1440, width: 1920, height: 1080, primary: false, displayID: 2)
+
+		var world = ScenarioWorld(displays: [mainDisplay])
+		world.state.ignoredDisplays = ["Virtual Display"]
+		world.addApp(pid: 100, bundleID: "com.test.app", name: "App")
+		world.addWindow(id: 1, pid: 100, title: "Left", frame: CGRect(x: 100, y: 100, width: 600, height: 600))
+		world.addWindow(id: 2, pid: 100, title: "Right", frame: CGRect(x: 800, y: 100, width: 600, height: 600))
+		world.runPass(planOptions: PlanOptions(), executePlan: true)
+
+		// Case A: Virtual display appears and window #1 moves onto it before reconcileTopology runs.
+		// Refreshing ignored display bounds from live displays prevents any snap-back.
+		let virtualFrame = CGRect(x: 1500, y: 100, width: 1000, height: 800)
+		world.advanceTime(by: 0.1)
+		world.state.syncIgnoredConnectedDisplays([mainDisplay, virtualDisplay])
+		world.updateWindow(id: 1, frame: virtualFrame)
+		let planA = world.runPass(planOptions: PlanOptions(), executePlan: true)
+		expect((planA?.actions ?? []).allSatisfy { $0.window != 1 }, "window #1 must not snap back before topology reconcile")
+		world.expectTracked(1, false)
+
+		// Case B: While barrier == [.missionControl], ingest does not retire window #2, yet a command
+		// still runs plan(isCommand: true). Planner must not write a frame to window #2 once its live
+		// frame sits on the ignored display.
+		world.advanceTime(by: 0.1)
+		world.setBarrier(.missionControl, active: true)
+		world.updateWindow(id: 2, frame: CGRect(x: 1600, y: 120, width: 900, height: 700))
+		let snapshot = ServerSnapshot(Array(world.serverWindows.values), takenAt: world.currentTime)
+		let cmdPlan = world.state.plan(snapshot: snapshot, options: PlanOptions(isCommand: true), now: world.currentTime)
+		expect(cmdPlan.actions.allSatisfy { $0.window != 2 }, "command plan during missionControl must not write to window on ignored display")
+		expectInvariants(world.state)
+	},
+
+	TestCase("already-parked window overlapping a newly connected ignored display relocates to another corner") {
+		let mainDisplay = testDisplay("Main", x: 0, width: 1440, height: 900, primary: true, displayID: 1)
+		// Virtual display to the right of Main, tall enough to overlap Main's bottom-right park corner.
+		let virtualDisplay = testDisplay("Virtual Display", x: 1440, y: 0, width: 1920, height: 1400, primary: false, displayID: 2)
+
+		var world = ScenarioWorld(displays: [mainDisplay])
+		world.state.ignoredDisplays = ["Virtual Display"]
+		world.addApp(pid: 100, bundleID: "com.test.app", name: "App")
+		world.addWindow(id: 1, pid: 100, title: "Win1", frame: CGRect(x: 100, y: 100, width: 600, height: 300))
+		world.runPass(planOptions: PlanOptions(), executePlan: true)
+
+		// Park window #1 while only Main is connected -> parks at bottom-right (x = 1439, y = 899).
+		world.advanceTime(by: 0.2)
+		world.switchWorkspace(on: testKey("Main"), to: .next)
+		let initialPark = world.runPass(planOptions: PlanOptions(), executePlan: true)
+		guard case .park(let initialOrigin) = initialPark?.actions.first(where: { $0.window == 1 })?.kind else {
+			return fail("expected initial park at bottom-right")
+		}
+		expect(initialOrigin.x > 1400, "initial park should be at Main's bottom-right, got \(initialOrigin)")
+		world.updateWindow(id: 1, frame: CGRect(origin: initialOrigin, size: CGSize(width: 600, height: 300)))
+
+		// Connect Virtual Display to the right of Main. Window #1 is now visible on Virtual Display.
+		world.advanceTime(by: 0.5)
+		world.displays = [mainDisplay, virtualDisplay]
+		world.state.reconcileTopology(world.displays, now: world.currentTime)
+		let relocatePlan = world.runPass(planOptions: PlanOptions(), executePlan: true)
+
+		// Window #1 must remain tracked and be relocated to Main's bottom-left corner (x < 0).
+		world.expectTracked(1, true)
+		world.expectVisibility(1, .parked(.workspaceInactive))
+		if case .park(let newOrigin) = relocatePlan?.actions.first(where: { $0.window == 1 })?.kind {
+			expect(newOrigin.x < 0, "already-parked window must relocate to bottom-left away from ignored display, got \(newOrigin)")
+		} else {
+			fail("expected park relocation action for window #1, got \(String(describing: relocatePlan?.actions))")
+		}
+		expectInvariants(world.state)
+	},
 ]

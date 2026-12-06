@@ -246,6 +246,16 @@ nonisolated extension TrackingState {
 		return ignoredConnectedDisplays.contains { $0.frame.contains(centre) }
 	}
 
+	/// Refreshes the frames of currently connected ignored displays from live display facts
+	/// without waiting for a full topology reconciliation.
+	mutating func syncIgnoredConnectedDisplays(_ displays: [DisplayFacts]) {
+		guard !ignoredDisplays.isEmpty else {
+			ignoredConnectedDisplays = []
+			return
+		}
+		ignoredConnectedDisplays = DisplayKeys.disambiguate(displays).filter { ignoredDisplays.contains($0.name) }
+	}
+
 	/// Managed monitors plus connected ignored displays as geometry-only obstacles, so parked
 	/// windows avoid corners that spill onto an ignored display.
 	func parkingObstacles() -> [MonitorState] {

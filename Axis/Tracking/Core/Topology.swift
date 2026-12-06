@@ -107,11 +107,6 @@ nonisolated extension TrackingState {
 		let uniqueDisplays = allDisplays.filter { !ignoredDisplays.contains($0.name) }
 		ignoredConnectedDisplays = ignoredList
 
-		guard !uniqueDisplays.isEmpty else {
-			change.ignored = true
-			return change
-		}
-
 		let ignoredKeys = Set(ignoredList.map(\.key))
 		let oldOrder = monitorOrder
 		let oldMonitors = monitors
@@ -233,10 +228,23 @@ nonisolated extension TrackingState {
 					primaryState.order.append(wsID)
 				}
 				monitors[primaryKey] = primaryState
+				change.migrated.append(oldKey)
+			} else {
+				// No managed monitor remains (all connected displays are ignored): release windows
+				// and drop workspaces cleanly instead of leaving orphaned workspaces.
+				let hostedWorkspaces = Set(oldMonitor.order)
+				for id in records.keys.sorted() {
+					if let ws = records[id]?.workspace, hostedWorkspaces.contains(ws) {
+						retire(id, reason: .ignoredDisplay, now: now, compacting: false)
+					}
+				}
+				for wsID in oldMonitor.order {
+					workspaces.removeValue(forKey: wsID)
+				}
+				memory.removeValue(forKey: oldKey)
 			}
 			monitors.removeValue(forKey: oldKey)
 			change.removed.append(oldKey)
-			change.migrated.append(oldKey)
 		}
 
 		// Order connected monitors by display order.

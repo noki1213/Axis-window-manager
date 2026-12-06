@@ -317,9 +317,24 @@ final class FocusFollower {
 		}
 		access.readFocusedWindowID("appActivated") { [weak self] read in
 			guard let self, count == self.activationCount, focusMoves == FocusMoves.count else { return }
-			if case .window(let focused) = read, self.coordinator.state.record(focused)?.workspace != nil {
-				self.followActivated(focused)
+			let focused: WindowID?
+			if case .window(let id) = read {
+				focused = id
 			} else {
+				focused = nil
+			}
+			let frame = focused.flatMap { ServerProbe.exists([$0], now: Self.uptime()).windows[$0]?.bounds }
+			// If the activated app's focused window sits on an ignored display (even before display
+			// notifications settle), stay put rather than falling back to another window in an inactive workspace.
+			if let frame, IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(frame) {
+				return
+			}
+			switch FocusRules.activatedAppAction(focused: focused, focusedFrame: frame, in: self.coordinator.state) {
+			case .follow(let id):
+				self.followActivated(id)
+			case .stay:
+				return
+			case .fallbackToFirstWindow:
 				followFirstWindow()
 			}
 		}

@@ -471,6 +471,15 @@ final class TrackingCoordinator {
 			state.paletteEnd()
 			onDisplaySetChanging?()
 		}
+		let newlyIgnoredKeys = Set(DisplayKeys.disambiguate(displays)
+			.filter { state.ignoredDisplays.contains($0.name) && state.monitors[$0.key] != nil }
+			.map(\.key))
+		if !newlyIgnoredKeys.isEmpty {
+			let restorePlan = state.unparkPlan(forMonitors: newlyIgnoredKeys)
+			if !restorePlan.isEmpty {
+				WindowActuator.execute(restorePlan, allowIgnoredDisplays: true)
+			}
+		}
 		state.reconcileTopology(displays, now: now)
 		liftOnNextPass = true
 		pending.addScanAll(due: now)
@@ -711,6 +720,7 @@ final class TrackingCoordinator {
 			}
 		}
 		let scannedPIDs = scans.keys.sorted()
+		refreshIgnoredDisplaysFromSystem()
 
 		let snapshot = ServerProbe.onScreen(now: now)
 		let candidates = state.probeCandidates(scans: scans, destroyed: Set(pass.work.destroyed.keys))
@@ -1006,7 +1016,7 @@ final class TrackingCoordinator {
 			context.onScreen[id] = WindowServerWatcher.Context.Expectation(pid: record.pid,
 				isHidden: record.visibility != .visible)
 		}
-		context.monitors = state.monitorOrder.compactMap { state.monitors[$0] }
+		context.monitors = state.parkingObstacles()
 		context.ignoredDisplayFrames = state.ignoredConnectedDisplays.map(\.frame)
 		context.expectedFrame = { [weak self] id in
 			self?.state.expectedFrame(id)
@@ -1043,6 +1053,7 @@ final class TrackingCoordinator {
 		endBarrier(.asleep)
 		PerfLog.measure("tracking.\(name)") {
 			let now = Self.uptime()
+			refreshIgnoredDisplaysFromSystem()
 			let snapshot = ServerProbe.onScreen(now: now)
 			// The command works on where the windows are now (a floating window's place is kept for
 			// when it is shown again, a window joining the columns goes by its centre).
@@ -1083,6 +1094,7 @@ final class TrackingCoordinator {
 		guard isRunning, state.plannerState.hidePhaseDue != nil else { return }
 		PerfLog.measure("tracking.hide phase", threshold: CoordinatorTiming.slowPass) {
 			let now = Self.uptime()
+			refreshIgnoredDisplaysFromSystem()
 			let snapshot = ServerProbe.onScreen(now: now)
 			state.ingestServer(snapshot)
 			state.normalize(now: now)
@@ -1092,12 +1104,22 @@ final class TrackingCoordinator {
 	}
 
 	/// Updates the ignored display names and reconciles connected displays immediately.
+	/// Parked windows on displays becoming ignored are restored on screen before releasing them.
 	/// When a previously ignored display becomes managed again, a full rescan discovers its windows.
 	func setIgnoredDisplays(_ names: Set<String>) {
 		guard isRunning, state.ignoredDisplays != names else { return }
 		let removed = state.ignoredDisplays.subtracting(names)
 		let displays = DisplayReader.read()
 		let now = Self.uptime()
+		let newlyIgnoredKeys = Set(DisplayKeys.disambiguate(displays)
+			.filter { names.contains($0.name) && state.monitors[$0.key] != nil }
+			.map(\.key))
+		if !newlyIgnoredKeys.isEmpty {
+			let restorePlan = state.unparkPlan(forMonitors: newlyIgnoredKeys)
+			if !restorePlan.isEmpty {
+				WindowActuator.execute(restorePlan, allowIgnoredDisplays: true)
+			}
+		}
 		perform("ignored displays") { state in
 			state.setIgnoredDisplays(names, displays: displays, now: now)
 		}
@@ -1105,6 +1127,13 @@ final class TrackingCoordinator {
 			pending.addScanAll(due: now)
 			schedulePassTimer()
 		}
+	}
+
+	/// Refreshes ignored display bounds from live `NSScreen.screens` so windows moved onto a newly
+	/// created ignored display are excluded even before `didChangeScreenParametersNotification` settles.
+	private func refreshIgnoredDisplaysFromSystem() {
+		guard !state.ignoredDisplays.isEmpty else { return }
+		state.syncIgnoredConnectedDisplays(DisplayReader.read())
 	}
 
 	/// Changes bookkeeping that moves no window (a launch-aside entry, the gap setting, ...): no
@@ -1204,6 +1233,7 @@ final class TrackingCoordinator {
 	/// on another Space, hidden with its app or closing, and a slot written to it would pull it into
 	/// the layout.
 	private func planAndExecute(_ snapshot: ServerSnapshot, isCommand: Bool, includeHidePhase: Bool, now: Time) {
+		refreshIgnoredDisplaysFromSystem()
 		let options = PlanOptions(isCommand: isCommand, includeHidePhase: includeHidePhase,
 			mouseDown: SystemSignals.isLeftMouseDown)
 		let plan = Self.withoutUnseenFrames(state.plan(snapshot: snapshot, options: options, now: now), snapshot: snapshot)

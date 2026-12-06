@@ -22,6 +22,16 @@ nonisolated enum FollowDecision: Equatable, Sendable {
 	case focus(WindowID)
 }
 
+/// What to do after an activated app's focused window is read.
+nonisolated enum ActivatedAppAction: Equatable, Sendable {
+	/// Follow the focused window into its workspace.
+	case follow(WindowID)
+	/// Leave focus and workspaces untouched (e.g. the focused window sits on an ignored display).
+	case stay
+	/// No tracked focused window was found; fall back to the app's first workspace window.
+	case fallbackToFirstWindow
+}
+
 /// Inputs to a follow decision that the core state does not hold. Fields added here need
 /// default values.
 nonisolated struct FollowContext: Equatable, Sendable {
@@ -128,6 +138,21 @@ nonisolated enum FocusRules {
 		}
 
 		return .follow(window: focused, workspace: targetWorkspace)
+	}
+
+	/// Decides whether activating an app whose focused window is `focused` (at `focusedFrame`)
+	/// should follow that window, stay put (when it sits on an ignored display), or fall back to
+	/// the app's first workspace window.
+	static func activatedAppAction(focused: WindowID?, focusedFrame: CGRect?, in state: TrackingState) -> ActivatedAppAction {
+		if let focused {
+			if state.records[focused]?.workspace != nil {
+				return .follow(focused)
+			}
+			if let focusedFrame, state.isOnIgnoredDisplay(focusedFrame) {
+				return .stay
+			}
+		}
+		return .fallbackToFirstWindow
 	}
 
 	/// Where focus goes when the window that had it is gone: the first tile on the monitor it was
