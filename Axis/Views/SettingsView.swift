@@ -19,6 +19,7 @@ final class SettingsNavigation: ObservableObject {
 		case layout = "Layout"
 		case shortcuts = "Shortcuts"
 		case floating = "Floating"
+		case displays = "Displays"
 		case about = "About"
 
 		var symbol: String {
@@ -27,6 +28,7 @@ final class SettingsNavigation: ObservableObject {
 			case .layout: return "rectangle.split.3x1"
 			case .shortcuts: return "keyboard"
 			case .floating: return "square.on.square"
+			case .displays: return "display"
 			case .about: return "info.circle"
 			}
 		}
@@ -231,6 +233,7 @@ struct SettingsView: View {
 		case .layout: LayoutSettingsView()
 		case .shortcuts: ShortcutsSettingsView()
 		case .floating: FloatingAppsView()
+		case .displays: IgnoredDisplaysView()
 		case .about: AboutView()
 		}
 	}
@@ -557,6 +560,145 @@ private struct AppPickerView: View {
 			}
 		}
 		return found.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+	}
+}
+
+// MARK: - Ignored displays
+
+struct IgnoredDisplaysView: View {
+	@ObservedObject private var store = IgnoredDisplaysStore.shared
+	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@State private var newName = ""
+	@State private var connectedNames: [String] = Self.readConnectedDisplayNames()
+
+	private var addableConnectedNames: [String] {
+		let ignored = store.nameSet
+		return connectedNames.filter { !ignored.contains($0) }
+	}
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 16) {
+			Text("Displays whose name matches an entry below are ignored by Axis. Their windows are not tiled, resized, or bordered.")
+				.font(.caption)
+				.foregroundColor(Palette.secondaryText)
+				.fixedSize(horizontal: false, vertical: true)
+
+			HStack(spacing: 8) {
+				TextField("Display name", text: $newName)
+					.textFieldStyle(.plain)
+					.padding(.horizontal, 10)
+					.frame(height: 28)
+					.background(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.fill(Palette.pureWhite.opacity(0.06))
+					)
+					.overlay(
+						RoundedRectangle(cornerRadius: 8, style: .continuous)
+							.strokeBorder(Palette.line, lineWidth: 1)
+					)
+					.onSubmit { addEnteredName() }
+
+				OutlineButton(title: "Add", isPrimary: true) {
+					addEnteredName()
+				}
+			}
+
+			ScrollView {
+				VStack(spacing: 0) {
+					ForEach(store.names, id: \.self) { name in
+						IgnoredDisplayRow(name: name) {
+							withAnimation(listAnimation) {
+								store.remove(name)
+							}
+						}
+					}
+				}
+			}
+			.edgeScrollIndicator(offset: 20)
+			.overlay {
+				if store.names.isEmpty {
+					Text("No ignored displays")
+						.foregroundColor(Palette.secondaryText)
+				}
+			}
+
+			if !addableConnectedNames.isEmpty {
+				Rectangle()
+					.fill(Palette.line)
+					.frame(height: 1)
+
+				SettingsGroup(title: "Connected Displays") {
+					VStack(spacing: 4) {
+						ForEach(addableConnectedNames, id: \.self) { name in
+							HStack(spacing: 10) {
+								Image(systemName: "display")
+									.foregroundColor(Palette.secondaryText)
+									.frame(width: 20)
+								Text(name)
+									.foregroundColor(Palette.text)
+								Spacer()
+								OutlineButton(title: "Ignore") {
+									withAnimation(listAnimation) {
+										store.add(name)
+									}
+								}
+							}
+							.padding(.vertical, 3)
+						}
+					}
+				}
+			}
+		}
+		.padding(20)
+		.onAppear {
+			connectedNames = Self.readConnectedDisplayNames()
+		}
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+			connectedNames = Self.readConnectedDisplayNames()
+		}
+	}
+
+	private func addEnteredName() {
+		let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !trimmed.isEmpty else { return }
+		withAnimation(listAnimation) {
+			store.add(trimmed)
+		}
+		newName = ""
+	}
+
+	private var listAnimation: Animation {
+		reduceMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.3, bounce: 0)
+	}
+
+	private static func readConnectedDisplayNames() -> [String] {
+		SettingsValue.normalizedStrings(NSScreen.screens.map(\.localizedName))
+	}
+}
+
+/// One display name on the ignored list, with a button that takes it off the list.
+private struct IgnoredDisplayRow: View {
+	let name: String
+	let onRemove: () -> Void
+	@State private var isHoveringRemove = false
+
+	var body: some View {
+		HStack(spacing: 10) {
+			Image(systemName: "display")
+				.foregroundColor(Palette.secondaryText)
+				.frame(width: 20)
+			Text(name)
+				.foregroundColor(Palette.text)
+			Spacer()
+			Button(action: onRemove) {
+				Image(systemName: "minus.circle")
+			}
+			.buttonStyle(.plain)
+			.foregroundColor(isHoveringRemove ? Palette.red : Palette.secondaryText)
+			.onHover { isHoveringRemove = $0 }
+			.help("Remove")
+		}
+		.padding(.vertical, 5)
 	}
 }
 

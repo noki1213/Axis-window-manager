@@ -357,9 +357,11 @@ enum WindowActuator {
 		}
 	}
 
-	/// Finds the screen whose center is closest to a given point in screen coordinates.
+	/// Finds the managed screen whose center is closest to a given point in screen coordinates.
 	private static func closestScreen(to point: CGPoint) -> NSScreen? {
-		NSScreen.screens.min(by: { screen1, screen2 in
+		let managed = IgnoredDisplaysStore.shared.managedScreens()
+		let candidates = managed.isEmpty ? NSScreen.screens : managed
+		return candidates.min(by: { screen1, screen2 in
 			let center1 = CGPoint(x: screen1.frame.midX, y: screen1.frame.midY)
 			let center2 = CGPoint(x: screen2.frame.midX, y: screen2.frame.midY)
 			let dist1 = hypot(point.x - center1.x, point.y - center1.y)

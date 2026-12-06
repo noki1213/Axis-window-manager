@@ -74,6 +74,16 @@ nonisolated enum TopologyPolicy {
 }
 
 nonisolated extension TrackingState {
+	/// Updates the ignored display names and reconciles connected displays immediately.
+	@discardableResult
+	mutating func setIgnoredDisplays(_ names: Set<String>, displays: [DisplayFacts], now: Time) -> TopologyChange {
+		guard names != ignoredDisplays else { return TopologyChange() }
+		ignoredDisplays = names
+		log("ignored displays: \(names.sorted().joined(separator: ", "))")
+		guard !displays.isEmpty else { return TopologyChange() }
+		return reconcileTopology(displays, now: now)
+	}
+
 	/// Brings the monitors in line with `displays` (in display order).
 	@discardableResult
 	mutating func reconcileTopology(_ displays: [DisplayFacts], now: Time) -> TopologyChange {
@@ -92,12 +102,40 @@ nonisolated extension TrackingState {
 			}
 		}
 
-		let uniqueDisplays = DisplayKeys.disambiguate(displays)
+		let allDisplays = DisplayKeys.disambiguate(displays)
+		let ignoredList = allDisplays.filter { ignoredDisplays.contains($0.name) }
+		let uniqueDisplays = allDisplays.filter { !ignoredDisplays.contains($0.name) }
+		ignoredConnectedDisplays = ignoredList
+
+		guard !uniqueDisplays.isEmpty else {
+			change.ignored = true
+			return change
+		}
+
+		let ignoredKeys = Set(ignoredList.map(\.key))
 		let oldOrder = monitorOrder
 		let oldMonitors = monitors
 		let oldKeys = Set(oldMonitors.keys)
 		let newKeys = uniqueDisplays.map(\.key)
 		let newKeySet = Set(newKeys)
+
+		// Previously managed displays that are now ignored leave without migrating workspaces or
+		// saving monitor memory; their windows are released so Axis stops managing them.
+		for oldKey in oldOrder where ignoredKeys.contains(oldKey) {
+			guard let oldMonitor = monitors[oldKey] else { continue }
+			let hostedWorkspaces = Set(oldMonitor.order)
+			for id in records.keys.sorted() {
+				if let ws = records[id]?.workspace, hostedWorkspaces.contains(ws) {
+					retire(id, reason: .ignoredDisplay, now: now, compacting: false)
+				}
+			}
+			for wsID in oldMonitor.order {
+				workspaces.removeValue(forKey: wsID)
+			}
+			monitors.removeValue(forKey: oldKey)
+			memory.removeValue(forKey: oldKey)
+			change.removed.append(oldKey)
+		}
 
 		// Kept monitors: update geometry and display identity.
 		for display in uniqueDisplays where oldKeys.contains(display.key) {
@@ -106,7 +144,7 @@ nonisolated extension TrackingState {
 		}
 
 		let addedDisplays = uniqueDisplays.filter { !oldKeys.contains($0.key) }
-		var unassignedRemoved = oldOrder.filter { !newKeySet.contains($0) }
+		var unassignedRemoved = oldOrder.filter { !newKeySet.contains($0) && !ignoredKeys.contains($0) }
 
 		// Added with memory -> restore workspaces.
 		var unhandledAdded: [DisplayFacts] = []
@@ -203,6 +241,16 @@ nonisolated extension TrackingState {
 
 		// Order connected monitors by display order.
 		monitorOrder = uniqueDisplays.map(\.key)
+
+		// Release any remaining tracked window whose observed frame sits on an ignored display.
+		if !ignoredConnectedDisplays.isEmpty {
+			for id in records.keys.sorted() {
+				guard let record = records[id], let frame = record.observed.frame,
+					livenessMovedToIgnoredDisplay(record, frame: frame)
+				else { continue }
+				retire(id, reason: .ignoredDisplay, now: now)
+			}
+		}
 
 		// Emit active workspace changes for kept monitors whose active workspace changed (at most once per monitor).
 		var emittedMonitors: Set<MonitorKey> = []

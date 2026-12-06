@@ -748,7 +748,7 @@ nonisolated extension TrackingState {
 		var candidates: [WindowFacts] = []
 		var tiledClass = Set<WindowID>()
 		var seen = Set<WindowID>()
-		for facts in windows where !tombstones.contains(facts.id) && seen.insert(facts.id).inserted {
+		for facts in windows where !tombstones.contains(facts.id) && !isOnIgnoredDisplay(facts.frame) && seen.insert(facts.id).inserted {
 			let windowClass = Classifier.classify(
 				facts, bundleID: appBundles[facts.pid], floatingApps: floatingApps, relaunchTiled: [facts.id])
 			guard windowClass != .ignore else { continue }

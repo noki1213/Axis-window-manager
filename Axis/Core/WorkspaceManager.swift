@@ -38,7 +38,9 @@ class WorkspaceManager {
 			self?.closePaletteForScreenChange()
 		}
 		coordinator.onStarted = ready
-		coordinator.start(config: TilingEngine.shared.layoutConfig, floatingApps: FloatingAppsStore.shared.bundleIDs)
+		coordinator.start(config: TilingEngine.shared.layoutConfig,
+		                  floatingApps: FloatingAppsStore.shared.bundleIDs,
+		                  ignoredDisplays: IgnoredDisplaysStore.shared.nameSet)
 	}
 
 	/// Saves the layout, puts every window moved out of sight back on screen (those of Zen mode
@@ -92,7 +94,7 @@ class WorkspaceManager {
 			state.setFloatingApps(bundleIDs)
 		}
 		// The windows that left the columns stay over the tiles that moved
-		for screen in NSScreen.screens {
+		for screen in IgnoredDisplaysStore.shared.managedScreens() {
 			TilingEngine.shared.raiseFloatingWindows(on: screen)
 		}
 		// The workspaces they left empty are gone, which can renumber the others
@@ -102,14 +104,27 @@ class WorkspaceManager {
 		}
 	}
 
+	/// Updates the ignored displays in tracking state and refreshes the UI.
+	func setIgnoredDisplays(_ names: Set<String>) {
+		guard coordinator.isRunning, state.ignoredDisplays != names else { return }
+		coordinator.setIgnoredDisplays(names)
+		NotificationCenter.default.post(name: .workspaceChanged, object: nil)
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+			BorderManager.shared.updateBorder()
+		}
+	}
+
 	// MARK: - Screens and monitor keys
 
 	func monitorKey(for screen: NSScreen) -> MonitorKey? {
-		DisplayReader.monitorKey(for: screen)
+		guard !IgnoredDisplaysStore.shared.isIgnored(screen) else { return nil }
+		return DisplayReader.monitorKey(for: screen)
 	}
 
 	func screen(for key: MonitorKey) -> NSScreen? {
-		DisplayReader.screen(for: key)
+		guard let screen = DisplayReader.screen(for: key),
+		      !IgnoredDisplaysStore.shared.isIgnored(screen) else { return nil }
+		return screen
 	}
 
 	// MARK: - Queries
@@ -342,16 +357,19 @@ class WorkspaceManager {
 	private func focusedScreen(holding focusedWindow: WindowInfo?) -> NSScreen? {
 		if let focusedWindow,
 		   let screen = NSScreen.screens.first(where: { $0.frame.contains(focusedWindow.centerInScreenCoordinates) }) {
-			return screen
+			return IgnoredDisplaysStore.shared.isIgnored(screen) ? nil : screen
 		}
 
 		// If there's no focused window, use the monitor the mouse cursor is on
 		let mouseLocation = NSEvent.mouseLocation
 		if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) {
-			return screen
+			return IgnoredDisplaysStore.shared.isIgnored(screen) ? nil : screen
 		}
 
-		return NSScreen.main
+		if let main = NSScreen.main, !IgnoredDisplaysStore.shared.isIgnored(main) {
+			return main
+		}
+		return IgnoredDisplaysStore.shared.managedScreens().first
 	}
 }
 

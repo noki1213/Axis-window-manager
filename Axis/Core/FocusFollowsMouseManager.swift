@@ -192,6 +192,11 @@ class FocusFollowsMouseManager: ObservableObject {
 			// --- Identify the window directly under the mouse ---
 
 			let mouseLocation = NSEvent.mouseLocation
+			if IgnoredDisplaysStore.shared.isPointOnIgnoredScreen(mouseLocation) {
+				self.logSkipReason("ignored display")
+				completion(nil)
+				return
+			}
 			guard let hit = self.topmostWindowAt(mouseLocation, focusedID: focusedID) else {
 				self.logSkipReason(self.hitTestSkipReason ?? "no hit")
 				completion(nil)
@@ -267,6 +272,13 @@ class FocusFollowsMouseManager: ObservableObject {
 
 		let window = target.window
 
+		// Never focus windows on an ignored display
+		if IgnoredDisplaysStore.shared.isPointOnIgnoredScreen(target.mouseLocation)
+			|| IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(window.frame) {
+			logSkipReason("ignored display")
+			return
+		}
+
 		// Excludes Axis's own windows (border overlay, palette) other than the laid-out ones (settings screen)
 		guard window.app.processIdentifier != OwnWindows.pid || OwnWindows.shared.ids.contains(window.id) else {
 			logSkipReason("Axis itself")
@@ -300,7 +312,7 @@ class FocusFollowsMouseManager: ObservableObject {
 		// Without this, a floating window gets buried just from the mouse passing over a tile, and
 		// After this, hovering can no longer reach the floating window
 		if TrackingCoordinator.shared.state.placement(window.id) == .tiled,
-		   let screen = NSScreen.screens.first(where: { $0.frame.contains(target.mouseLocation) }) {
+		   let screen = IgnoredDisplaysStore.shared.managedScreens().first(where: { $0.frame.contains(target.mouseLocation) }) {
 			PerfLog.measure("FFM.raiseFloatingWindows", threshold: 0.005) {
 				TilingEngine.shared.raiseFloatingWindows(on: screen)
 			}

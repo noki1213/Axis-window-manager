@@ -334,12 +334,15 @@ nonisolated enum RetireReason: Hashable, Sendable {
 	case appTerminated
 	/// Missing from two complete scans and from the window server.
 	case absent
+	/// Moved onto a display listed in `ignoredDisplays`.
+	case ignoredDisplay
 
 	var logText: String {
 		switch self {
 		case .destroyed: return "destroyed"
 		case .appTerminated: return "app terminated"
 		case .absent: return "absent from 2 complete scans and window server"
+		case .ignoredDisplay: return "moved to ignored display"
 		}
 	}
 }

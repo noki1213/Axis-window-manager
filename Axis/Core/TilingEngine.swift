@@ -111,6 +111,7 @@ class TilingEngine: ObservableObject {
     ///   so it's reserved for the explicit hotkey; the automatic passes stay silent.
     ///   Axis's own windows (Settings and the like) are never tracked, so this also raises those
     func raiseFloatingWindows(on screen: NSScreen, allowActivation: Bool = false) {
+        guard !IgnoredDisplaysStore.shared.isIgnored(screen) else { return }
         let state = coordinator.state
 
         // Front-to-back list of the normal-layer windows on this screen (CGWindowList is ordered front first)
@@ -219,7 +220,7 @@ class TilingEngine: ObservableObject {
     /// Lay out every screen again
     func tileAllScreens() {
         coordinator.perform("retile") { _ in }
-        for screen in NSScreen.screens {
+        for screen in IgnoredDisplaysStore.shared.managedScreens() {
             raiseFloatingWindows(on: screen)
         }
     }
@@ -243,11 +244,12 @@ class TilingEngine: ObservableObject {
             // The focused window is off-screen (e.g. hidden by a workspace switch)
             // Fall back to the monitor the mouse cursor is on and try moving there
             let mouseLocation = NSEvent.mouseLocation
-            if let cursorScr = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) {
+            if let cursorScr = IgnoredDisplaysStore.shared.managedScreens().first(where: { $0.frame.contains(mouseLocation) }) {
                 return focusWindowFromCursorScreen(cursorScr, direction: direction)
             }
             return nil
         }
+        guard !IgnoredDisplaysStore.shared.isIgnored(screen) else { return nil }
         // The tiles of the workspace shown on this screen
         var columns = tiledColumns(on: screen)
         let workspaceIDs = WorkspaceManager.shared.windowIDsForCurrentWorkspace(on: screen)
@@ -515,11 +517,11 @@ class TilingEngine: ObservableObject {
         window.screen
     }
     
-    /// Get the neighboring screen
+    /// Get the neighboring managed screen
     private func getAdjacentScreen(from screen: NSScreen, direction: Direction) -> NSScreen? {
         let currentFrame = screen.frame
 
-        return NSScreen.screens.first { otherScreen in
+        return IgnoredDisplaysStore.shared.managedScreens().first { otherScreen in
             guard otherScreen != screen else { return false }
             let otherFrame = otherScreen.frame
 

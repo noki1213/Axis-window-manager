@@ -144,12 +144,12 @@ final class TrackingCoordinator {
 	/// Starts tracking. The "starting" barrier holds every pass until the displays are stable;
 	/// then the monitors are read and a full scan admits the windows of every app, putting back
 	/// the workspaces and columns of the saved layout where the file has one.
-	func start(config: LayoutConfig = LayoutConfig(), floatingApps: Set<String> = []) {
+	func start(config: LayoutConfig = LayoutConfig(), floatingApps: Set<String> = [], ignoredDisplays: Set<String> = []) {
 		guard !isRunning else { return }
 		isRunning = true
 		runID += 1
 		let now = Self.uptime()
-		state = TrackingState(config: config, floatingApps: floatingApps)
+		state = TrackingState(config: config, floatingApps: floatingApps, ignoredDisplays: ignoredDisplays)
 		pending = PendingWork()
 		inFlight = nil
 		endingReasons = []
@@ -463,7 +463,8 @@ final class TrackingCoordinator {
 			state.setBarrier(reason, active: false, now: now)
 		}
 		endingReasons = []
-		if !state.monitorOrder.isEmpty && Set(displays.map(\.key)) != Set(state.monitorOrder) {
+		let managedKeys = Set(displays.filter { !state.ignoredDisplays.contains($0.name) }.map(\.key))
+		if !state.monitorOrder.isEmpty && managedKeys != Set(state.monitorOrder) {
 			// Zen mode and the palette were laid out for the displays that were there; the plan
 			// after the rescan puts their windows back.
 			state.zenExit(reason: .monitorGone)
@@ -844,7 +845,9 @@ final class TrackingCoordinator {
 				watchedWindows.remove(id)
 				ElementCache.shared.remove(window: id)
 				WindowActuator.forget(window: id)
-				scheduleRetireCheck(id, reason: reason)
+				if reason != .ignoredDisplay {
+					scheduleRetireCheck(id, reason: reason)
+				}
 			}
 			for handler in eventHandlers {
 				handler(event)
@@ -1004,6 +1007,7 @@ final class TrackingCoordinator {
 				isHidden: record.visibility != .visible)
 		}
 		context.monitors = state.monitorOrder.compactMap { state.monitors[$0] }
+		context.ignoredDisplayFrames = state.ignoredConnectedDisplays.map(\.frame)
 		context.expectedFrame = { [weak self] id in
 			self?.state.expectedFrame(id)
 		}
@@ -1084,6 +1088,22 @@ final class TrackingCoordinator {
 			state.normalize(now: now)
 			planAndExecute(snapshot, isCommand: false, includeHidePhase: true, now: now)
 			finishStep(now: now)
+		}
+	}
+
+	/// Updates the ignored display names and reconciles connected displays immediately.
+	/// When a previously ignored display becomes managed again, a full rescan discovers its windows.
+	func setIgnoredDisplays(_ names: Set<String>) {
+		guard isRunning, state.ignoredDisplays != names else { return }
+		let removed = state.ignoredDisplays.subtracting(names)
+		let displays = DisplayReader.read()
+		let now = Self.uptime()
+		perform("ignored displays") { state in
+			state.setIgnoredDisplays(names, displays: displays, now: now)
+		}
+		if !removed.isEmpty {
+			pending.addScanAll(due: now)
+			schedulePassTimer()
 		}
 	}
 

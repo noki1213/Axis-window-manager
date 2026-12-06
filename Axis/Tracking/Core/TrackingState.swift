@@ -22,6 +22,8 @@ nonisolated struct TrackingState: Equatable, Sendable {
 	/// Bundle identifiers of the apps set to float: their windows are admitted unmanaged, never
 	/// tiled. `setFloatingApps(_:)` changes it along with the windows already tracked.
 	var floatingApps: Set<String>
+	/// Display localized names that Axis ignores completely: no workspaces, tiling, or tracking.
+	var ignoredDisplays: Set<String>
 
 	// MARK: Windows, workspaces, monitors
 
@@ -31,6 +33,9 @@ nonisolated struct TrackingState: Equatable, Sendable {
 	var monitors: [MonitorKey: MonitorState] = [:]
 	/// Connected monitors in display order.
 	var monitorOrder: [MonitorKey] = []
+	/// Connected displays matching `ignoredDisplays`, kept so windows on them are excluded from
+	/// tracking and parked windows avoid spilling onto them.
+	var ignoredConnectedDisplays: [DisplayFacts] = []
 	/// Disconnected monitors, so their workspaces can return to them.
 	var memory: [MonitorKey: MonitorMemory] = [:]
 	var apps: [PID: AppState] = [:]
@@ -84,9 +89,10 @@ nonisolated struct TrackingState: Equatable, Sendable {
 	var persistenceState = PersistenceState()
 
 	/// The coordinator starts with `barrier: [.starting]` until the first full scan.
-	init(config: LayoutConfig = LayoutConfig(), floatingApps: Set<String> = [], barrier: Set<BarrierReason> = []) {
+	init(config: LayoutConfig = LayoutConfig(), floatingApps: Set<String> = [], ignoredDisplays: Set<String> = [], barrier: Set<BarrierReason> = []) {
 		self.config = config
 		self.floatingApps = floatingApps
+		self.ignoredDisplays = ignoredDisplays
 		self.barrier = barrier
 	}
 }
@@ -233,6 +239,27 @@ nonisolated extension TrackingState {
 		return monitorOrder.min { distance($0) < distance($1) }
 	}
 
+	/// Whether `frame` lies on a connected ignored display (its centre is inside that display's frame).
+	func isOnIgnoredDisplay(_ frame: CGRect) -> Bool {
+		guard frame.width > 0, frame.height > 0, !ignoredConnectedDisplays.isEmpty else { return false }
+		let centre = CGPoint(x: frame.midX, y: frame.midY)
+		return ignoredConnectedDisplays.contains { $0.frame.contains(centre) }
+	}
+
+	/// Managed monitors plus connected ignored displays as geometry-only obstacles, so parked
+	/// windows avoid corners that spill onto an ignored display.
+	func parkingObstacles() -> [MonitorState] {
+		let managed = monitorOrder.compactMap { monitors[$0] }
+		guard !ignoredConnectedDisplays.isEmpty else { return managed }
+		let placeholder = WorkspaceID(raw: 0)
+		let ignored = ignoredConnectedDisplays.map {
+			MonitorState(key: $0.key, displayID: $0.displayID, name: $0.name,
+				frame: $0.frame, visibleFrame: $0.visibleFrame, isPrimary: $0.isPrimary,
+				order: [placeholder], negativeCount: 0, active: placeholder)
+		}
+		return managed + ignored
+	}
+
 	/// The monitor of the focused tracked window, else of the last focused tracked window, else
 	/// the primary monitor.
 	func focusMonitor() -> MonitorKey? {
@@ -327,7 +354,10 @@ nonisolated extension TrackingState {
 		records[id] = nil
 		ledger[id] = nil
 		relaunchTiled[id] = nil
-		tombstones.insert(id)
+		// A window moved onto an ignored display is still alive and must be re-admitted if it returns.
+		if reason != .ignoredDisplay {
+			tombstones.insert(id)
+		}
 		if focus.current == id {
 			focus.current = nil
 		}

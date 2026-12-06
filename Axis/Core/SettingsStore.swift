@@ -23,12 +23,14 @@ final class SettingsStore: ObservableObject {
 	/// What is wrong with settings.json, one line each (empty when nothing is)
 	@Published private(set) var problems: [String] = []
 
-	private let saveURL: URL = {
+	private let saveURL: URL
+
+	private static func defaultSaveURL() -> URL {
 		let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
 		let dir = appSupport.appendingPathComponent("Axis")
 		try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 		return dir.appendingPathComponent("settings.json")
-	}()
+	}
 
 	/// The file actually read and written: the symlink's destination when settings.json is a link
 	private var fileURL: URL { ConfigFile.resolved(saveURL) }
@@ -49,9 +51,19 @@ final class SettingsStore: ObservableObject {
 	private static let watchInterval: TimeInterval = 2.0
 
 	private init() {
+		self.saveURL = Self.defaultSaveURL()
 		loadFromDisk()
 		importPreviousSettings()
 		startWatching()
+	}
+
+	/// Creates a store backed by `saveURL` without importing legacy defaults.
+	init(saveURL: URL, watch: Bool = false) {
+		self.saveURL = saveURL
+		loadFromDisk()
+		if watch {
+			startWatching()
+		}
 	}
 
 	/// Settings that earlier versions kept in the app's preferences move into the file the first time it is missing
@@ -187,7 +199,8 @@ final class SettingsStore: ObservableObject {
 
 	/// Reads the file again when something other than Axis changed it. Returns whether the settings
 	/// in use were replaced.
-	private func reloadIfChangedOnDisk() -> Bool {
+	@discardableResult
+	func reloadIfChangedOnDisk() -> Bool {
 		// Resolved on every check, so pointing the link somewhere else is picked up too
 		guard ConfigFile.Stamp(of: fileURL) != lastSeenStamp else { return false }
 		loadFromDisk()

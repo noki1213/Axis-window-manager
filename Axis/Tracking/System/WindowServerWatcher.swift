@@ -138,6 +138,9 @@ final class WindowServerWatcher {
 		/// not list although their app does (ghosts) stay out, or they would be reported forever.
 		var onScreen: [WindowID: Expectation] = [:]
 		var monitors: [MonitorState] = []
+		/// Frames of connected displays Axis ignores (top-left Accessibility coordinates). Layer-0
+		/// windows on these displays are skipped so the watcher neither scans nor sets them aside.
+		var ignoredDisplayFrames: [CGRect] = []
 		/// Where the planner last wanted a window; a hidden window sitting there (a sliver the
 		/// system nudged back on screen) counts as hidden.
 		var expectedFrame: (WindowID) -> CGRect? = { _ in nil }
@@ -239,10 +242,11 @@ final class WindowServerWatcher {
 		let now = ProcessInfo.processInfo.systemUptime
 
 		var onScreenIDs = Set<WindowID>()
-		var layerZero: [(id: WindowID, pid: PID)] = []
+		var layerZero: [(id: WindowID, pid: PID, onIgnoredDisplay: Bool)] = []
 		var dockWindows: [[String: Any]] = []
 		var hiddenBounds: [WindowID: CGRect] = [:]
 		var followed: CGRect?
+		let hasIgnoredDisplays = !context.ignoredDisplayFrames.isEmpty
 		for index in 0..<CFArrayGetCount(list) {
 			guard let pointer = CFArrayGetValueAtIndex(list, index) else { continue }
 			let dictionary = Unmanaged<CFDictionary>.fromOpaque(pointer).takeUnretainedValue()
@@ -255,7 +259,13 @@ final class WindowServerWatcher {
 			onScreenIDs.insert(id)
 			if WindowListEntry.integer(dictionary, kCGWindowLayer) == 0,
 			   let pid = WindowListEntry.integer(dictionary, kCGWindowOwnerPID) {
-				layerZero.append((id, PID(truncatingIfNeeded: pid)))
+				var onIgnored = false
+				if hasIgnoredDisplays, let bounds = WindowListEntry.bounds(dictionary),
+				   bounds.width > 0, bounds.height > 0 {
+					let center = CGPoint(x: bounds.midX, y: bounds.midY)
+					onIgnored = context.ignoredDisplayFrames.contains { $0.contains(center) }
+				}
+				layerZero.append((id, PID(truncatingIfNeeded: pid), onIgnored))
 			}
 			if context.onScreen[id]?.isHidden == true, let bounds = WindowListEntry.bounds(dictionary) {
 				hiddenBounds[id] = bounds
@@ -284,10 +294,10 @@ final class WindowServerWatcher {
 	/// New layer-0 windows of regular apps that nothing tracks. Windows that scans never turn into
 	/// tracked ones are set aside after a few signals, so a helper window of an app does not cost
 	/// a scan every second.
-	private func signalUntrackedWindows(_ layerZero: [(id: WindowID, pid: PID)], context: Context, now: Time) {
+	private func signalUntrackedWindows(_ layerZero: [(id: WindowID, pid: PID, onIgnoredDisplay: Bool)], context: Context, now: Time) {
 		var candidates: [PID: Set<WindowID>] = [:]
-		for (id, pid) in layerZero {
-			guard context.regularPIDs.contains(pid), !context.unreadablePIDs.contains(pid), !context.tracked.contains(id) else { continue }
+		for (id, pid, onIgnoredDisplay) in layerZero {
+			guard !onIgnoredDisplay, context.regularPIDs.contains(pid), !context.unreadablePIDs.contains(pid), !context.tracked.contains(id) else { continue }
 			if let since = setAside[pid]?[id] {
 				guard now - since >= Self.setAsideRetryInterval else { continue }
 				// An app can take a while to expose a window: look once more.
@@ -371,7 +381,7 @@ final class WindowServerWatcher {
 	}
 
 	/// Drops bookkeeping for windows and apps that are gone.
-	private func sweep(layerZero: [(id: WindowID, pid: PID)], now: Time) {
+	private func sweep(layerZero: [(id: WindowID, pid: PID, onIgnoredDisplay: Bool)], now: Time) {
 		guard now - lastSweep >= Self.sweepInterval else { return }
 		lastSweep = now
 		let present = Set(layerZero.map(\.id))

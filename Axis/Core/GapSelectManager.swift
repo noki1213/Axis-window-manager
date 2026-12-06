@@ -191,11 +191,11 @@ class GapSelectManager: ObservableObject {
 		}
 	}
 
-	/// Get the current screen
+	/// Get the current managed screen
 	private func getCurrentScreen() -> NSScreen? {
 		// Get the screen the mouse cursor is on
 		let mouseLocation = NSEvent.mouseLocation
-		return NSScreen.screens.first { $0.frame.contains(mouseLocation) }
+		return IgnoredDisplaysStore.shared.managedScreens().first { $0.frame.contains(mouseLocation) }
 	}
 
 	/// Compute the gaps

@@ -130,6 +130,10 @@ nonisolated extension TrackingState {
 				record.observed.frame = window.bounds
 				record.observed.frameAt = snapshot.takenAt
 			}
+			if barrier.isEmpty, let window, livenessMovedToIgnoredDisplay(record, frame: window.bounds) {
+				retire(id, reason: .ignoredDisplay, now: snapshot.takenAt)
+				continue
+			}
 			let shown = window.map { !isProbe || $0.isOnScreen } ?? false
 			if isProbe {
 				record.observed.serverHas = window != nil
@@ -244,6 +248,7 @@ nonisolated extension TrackingState {
 			}
 		}
 
+		var releasedToIgnored = Set<WindowID>()
 		for facts in listed {
 			guard var record = records[facts.id], record.pid == pid else { continue }
 			let dismissed = record.liveness.pendingDestroySince != nil
@@ -252,6 +257,11 @@ nonisolated extension TrackingState {
 			record.liveness.lastMissAt = nil
 			record.liveness.pendingDestroySince = nil
 			livenessApply(facts, to: &record)
+			if let frame = record.observed.frame, livenessMovedToIgnoredDisplay(record, frame: frame) {
+				retire(facts.id, reason: .ignoredDisplay, now: now)
+				releasedToIgnored.insert(facts.id)
+				continue
+			}
 			records[facts.id] = record
 			if dismissed {
 				livenessState.reobserve.insert(facts.id)
@@ -273,7 +283,7 @@ nonisolated extension TrackingState {
 		let source = livenessAdmissionSource(for: pid)
 		let appFacts = AppFacts(pid: pid, bundleID: app.bundleID, name: app.name, isHidden: app.isHidden)
 		var admittedCreated = false
-		for facts in listed where records[facts.id] == nil {
+		for facts in listed where records[facts.id] == nil && !releasedToIgnored.contains(facts.id) {
 			if admit(facts, app: appFacts, source: source, now: now) != nil && source == .created {
 				admittedCreated = true
 			}
@@ -310,8 +320,28 @@ nonisolated extension TrackingState {
 		for fact in facts {
 			guard !tombstones.contains(fact.id), var record = records[fact.id], record.pid == fact.pid else { continue }
 			livenessApply(fact, to: &record)
+			if let frame = record.observed.frame, livenessMovedToIgnoredDisplay(record, frame: frame) {
+				retire(fact.id, reason: .ignoredDisplay, now: now)
+				continue
+			}
 			records[fact.id] = record
 		}
+	}
+
+	/// Whether a tracked window's frame places it on a connected ignored display, ignoring parked
+	/// windows that are sitting where Axis parked them.
+	func livenessMovedToIgnoredDisplay(_ record: WindowRecord, frame: CGRect) -> Bool {
+		guard isOnIgnoredDisplay(frame) else { return false }
+		if record.visibility.isParkedKind {
+			if let expected = plannerState.expected[record.id], PlannerPolicy.isClose(frame, expected) {
+				return false
+			}
+			if let entry = ledger[record.id], entry.kind == .park,
+				let result = entry.result, PlannerPolicy.isClose(frame, result) {
+				return false
+			}
+		}
+		return true
 	}
 
 	/// Copies what a fresh read says about a tracked window. The frame is taken only when the read

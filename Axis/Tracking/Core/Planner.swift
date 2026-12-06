@@ -127,6 +127,8 @@ private nonisolated struct PlannerPass {
 	let now: Time
 	/// Connected monitors in display order.
 	let monitors: [MonitorState]
+	/// Managed monitors plus ignored displays, so parked windows avoid spilling onto ignored displays.
+	let parkingObstacles: [MonitorState]
 	/// No barrier is up, so windows found off target are corrected.
 	let enforcing: Bool
 	/// Only the hide phase a command left for later is planned.
@@ -137,11 +139,13 @@ private nonisolated struct PlannerPass {
 	var hide: [PlanAction] = []
 	var deferredByMouse = false
 
-	init(snapshot: ServerSnapshot, options: PlanOptions, now: Time, monitors: [MonitorState], enforcing: Bool, hideOnly: Bool) {
+	init(snapshot: ServerSnapshot, options: PlanOptions, now: Time, monitors: [MonitorState],
+		parkingObstacles: [MonitorState], enforcing: Bool, hideOnly: Bool) {
 		self.snapshot = snapshot
 		self.options = options
 		self.now = now
 		self.monitors = monitors
+		self.parkingObstacles = parkingObstacles
 		self.enforcing = enforcing
 		self.hideOnly = hideOnly
 	}
@@ -181,7 +185,9 @@ nonisolated extension TrackingState {
 		}
 
 		var pass = PlannerPass(snapshot: snapshot, options: options, now: now,
-			monitors: monitorOrder.compactMap { monitors[$0] }, enforcing: barrier.isEmpty, hideOnly: hideOnly)
+			monitors: monitorOrder.compactMap { monitors[$0] },
+			parkingObstacles: parkingObstacles(),
+			enforcing: barrier.isEmpty, hideOnly: hideOnly)
 		if let refusal = plannerState.zenRefusal, refusal.window != zen?.focus {
 			plannerState.zenRefusal = nil
 		}
@@ -467,7 +473,7 @@ nonisolated extension TrackingState {
 	private mutating func plannerPlanParked(_ record: WindowRecord, observed: CGRect?, writable: Bool, _ pass: inout PlannerPass) {
 		let id = record.id
 		guard let key = plannerMonitor(of: record), let monitor = monitors[key] else { return }
-		let corner = ParkGeometry.corner(for: monitor, monitors: pass.monitors)
+		let corner = ParkGeometry.corner(for: monitor, monitors: pass.parkingObstacles)
 		let size = observed?.size ?? record.observed.frame?.size ?? record.lastVisibleFrame?.size
 		let target = size.map {
 			CGRect(origin: ParkGeometry.parkOrigin(size: $0, visibleFrame: monitor.visibleFrame, corner: corner), size: $0)

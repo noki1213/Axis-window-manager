@@ -356,7 +356,7 @@ class HotkeyManager: ObservableObject {
 				WorkspaceManager.shared.toggleFloat(windowID: focusedID)
 
 				// Floating windows stay over the tiles that moved
-				for screen in NSScreen.screens {
+				for screen in IgnoredDisplaysStore.shared.managedScreens() {
 					self?.tilingEngine.raiseFloatingWindows(on: screen)
 				}
 				DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -386,8 +386,8 @@ class HotkeyManager: ObservableObject {
 
 		case .raiseFloatingWindows:
 			DispatchQueue.main.async {
-				// Bring floating windows buried under tiles on every screen to the front
-				for screen in NSScreen.screens {
+				// Bring floating windows buried under tiles on every managed screen to the front
+				for screen in IgnoredDisplaysStore.shared.managedScreens() {
 					TilingEngine.shared.raiseFloatingWindows(on: screen, allowActivation: true)
 				}
 			}

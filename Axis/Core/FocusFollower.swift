@@ -80,14 +80,20 @@ final class FocusFollower {
 		switch event {
 		case .focusChanged(let from, let to):
 			focusChanged(from: from, to: to)
-		case .retired(let id, _):
+		case .retired(let id, let reason):
 			openedWindows.remove(id)
 			if id == focused {
-				// The focused window closed. macOS picks the next one, which can sit out of sight in
-				// another workspace, or leaves nothing focused.
 				focused = nil
-				expect(FollowContext(focused: coordinator.state.focus.current, previous: id, changedAt: Self.uptime(),
-					previousMonitor: focusedMonitor), duringTransition: false)
+				if reason == .ignoredDisplay {
+					// The window moved onto an ignored display: leave focus with it and hide the border.
+					cancelPending()
+					BorderManager.shared.notifyFocusedWindowChanged()
+				} else {
+					// The focused window closed. macOS picks the next one, which can sit out of sight in
+					// another workspace, or leaves nothing focused.
+					expect(FollowContext(focused: coordinator.state.focus.current, previous: id, changedAt: Self.uptime(),
+						previousMonitor: focusedMonitor), duringTransition: false)
+				}
 			}
 		case .admitted(let id):
 			noteOpened(id)

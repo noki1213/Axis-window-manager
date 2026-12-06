@@ -75,7 +75,9 @@ nonisolated extension TrackingState {
 	/// workspace ends Zen, unless it replaces a window or is launched aside.
 	@discardableResult
 	mutating func admit(_ facts: WindowFacts, app: AppFacts, source: AdmissionSource, now: Time) -> WindowID? {
-		guard records[facts.id] == nil, !tombstones.contains(facts.id), let fallbackMonitor = primaryMonitor else { return nil }
+		guard records[facts.id] == nil, !tombstones.contains(facts.id),
+			!isOnIgnoredDisplay(facts.frame),
+			let fallbackMonitor = primaryMonitor else { return nil }
 		let windowClass = Classifier.classify(
 			facts, bundleID: app.bundleID, floatingApps: floatingApps,
 			relaunchTiled: relaunchTiledIDs(id: facts.id, pid: facts.pid))
@@ -260,6 +262,8 @@ nonisolated extension TrackingState {
 		let id = retired.record.id
 		admissionState.admitted.removeAll { $0 == id }
 		admissionState.zenPending.remove(id)
+		// A window released to an ignored display is still alive, not replaced by a newly created window.
+		guard retired.reason != .ignoredDisplay else { return }
 		admissionState.retired.append(AdmissionRetiredEntry(window: retired, atBarrierExit: livenessState.liftPending))
 		if admissionState.retired.count > AdmissionTiming.retainedLimit {
 			admissionState.retired.removeFirst(admissionState.retired.count - AdmissionTiming.retainedLimit)

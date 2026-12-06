@@ -13,6 +13,7 @@ https://note.com/elegant_hue/n/nc77a5d09e9a1
 - Step Move (Merge / Split): Move the focused window one step left/right — it splits out of a shared column into its own column, or merges into the neighboring column if it's already alone.
 - Float: Pull a window out of the tiling layout and position it freely.
 - Always-Floating Apps: Choose apps in the Floating tab of Settings (System Settings is on the list from the start). Their windows are never tiled: they float above the tiles and stay on screen when you switch workspaces.
+- Ignored Displays: Exclude displays by name (such as virtual displays or displays managed by another tool) in the Displays tab of Settings. Axis does not create workspaces, tile, resize, border, or route focus on ignored displays.
 - Focus Follows Mouse: Automatically focus and raise the window under the mouse pointer (delay adjustable in Settings, can be turned off).
 - Floating Windows on Top: Dialogs and floating windows are automatically kept above tiled windows. A rescue shortcut brings them all to the front at once.
 - Zen Mode: Focus on a single window by centering it and hiding others (distraction-free).
@@ -103,6 +104,7 @@ All other settings are stored in `~/Library/Application Support/Axis/settings.js
   "windowGap": 12,
   "screenPadding": 12,
   "floatingApps": ["com.apple.systempreferences"],
+  "ignoredDisplays": [],
   "perfLog": true
 }
 ```
@@ -115,6 +117,7 @@ All other settings are stored in `~/Library/Application Support/Axis/settings.js
 | `windowGap` | Gap between windows in pixels, 0–200 | `12` |
 | `screenPadding` | Padding from the screen edge in pixels, 0–200 | `12` |
 | `floatingApps` | Bundle identifiers of the apps whose windows always float | System Settings |
+| `ignoredDisplays` | Display names (`localizedName`) that Axis completely ignores (useful for virtual displays or displays managed by another tool) | `[]` |
 | `perfLog` | Write timing measurements to `~/Library/Logs` | `true` |
 
 A value of the wrong type or out of range is skipped and that setting keeps its default; problems are listed at the top of the Settings window and in the menu bar panel. Entries Axis doesn't know are kept when it saves. If the file can't be read as a whole, Axis keeps the settings in use and doesn't save over it until it is fixed. Launch at Login is the system's login item and is not part of the file.
@@ -275,6 +278,7 @@ macOS 向けのキーボード操作タイリングウィンドウマネージ�
 - 合流/分離（ステップ移動）：フォーカス中のウィンドウを左右へ1ステップ移動。複数ウィンドウの列にいれば抜けて隣に単独列として出て、単独列にいれば隣の列の末尾に合流します
 - Float：ウィンドウをタイリングから外して、自由に配置できるフローティング状態にします
 - 常に浮かせるアプリ：設定の Floating タブでアプリを選びます（システム設定は最初から入っています）。そのアプリのウィンドウはタイルに並べず、タイルの上に浮かべます。ワークスペースを切り替えても画面に残ります
+- 無視するディスプレイ：設定の Displays タブでディスプレイ名を指定すると、仮想ディスプレイや別ツールで管理するディスプレイを Axis の管理対象から完全に除外できます（ワークスペースの作成・タイリング・リサイズ・枠線・フォーカス移動を行いません）
 - Focus Follows Mouse：マウスを乗せたウィンドウを自動でフォーカス＆前面化します（遅延は設定で変更可能、オフにもできます）
 - 浮遊ウィンドウの前面キープ：ダイアログなどの浮遊ウィンドウがタイルの裏に隠れないよう常に前面に保ちます。全部をまとめて前面に出す救出キーもあります
 - Zen モード：一つのウィンドウに集中するため、中央に配置して他のウィンドウを非表示にします
@@ -365,6 +369,7 @@ macOS 向けのキーボード操作タイリングウィンドウマネージ�
 | `windowGap` | ウィンドウの間隔（px、0〜200） | `12` |
 | `screenPadding` | 画面端の余白（px、0〜200） | `12` |
 | `floatingApps` | ウィンドウを常に浮かせるアプリの bundle ID の一覧 | システム設定 |
+| `ignoredDisplays` | Axis の管理対象から完全に除外するディスプレイ名（`localizedName`）の一覧（仮想ディスプレイや別ツールが管理するディスプレイ向け） | `[]` |
 | `perfLog` | 計測ログを `~/Library/Logs` に書く | `true` |
 
 型や範囲が違う値は読み飛ばされ、その項目だけ初期値になります。問題は設定画面の上部とメニューバーのパネルに出ます。Axis が知らない項目は保存時にも残ります。ファイル全体が読めないときは、使っている設定を保ったまま、直るまで上書きしません。ログイン時に起動はシステムのログイン項目で、このファイルには含まれません。

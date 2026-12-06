@@ -148,7 +148,7 @@ class PlacementReservationManager {
 		guard let focused = AccessibilityManager.shared.getFocusedWindow("placementReserve") else { return nil }
 
 		let center = ScreenFlip.point(CGPoint(x: focused.frame.midX, y: focused.frame.midY))
-		guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }),
+		guard let screen = IgnoredDisplaysStore.shared.managedScreens().first(where: { $0.frame.contains(center) }),
 			  let monitor = WorkspaceManager.shared.monitorKey(for: screen) else { return nil }
 
 		let columns = TilingEngine.shared.tiledColumns(on: screen)

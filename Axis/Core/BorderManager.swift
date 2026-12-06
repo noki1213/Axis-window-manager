@@ -233,6 +233,12 @@ class BorderManager: ObservableObject {
             return
         }
 
+        // Don't show the border on windows on ignored displays
+        if IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(focusedWindow.frame) {
+            hide(reason: "focused window on ignored display #\(focusedWindow.id)")
+            return
+        }
+
         // Don't show the border on windows Axis keeps out of sight (another workspace, Zen mode, the palette, hidden)
         if let visibility = TrackingCoordinator.shared.state.visibility(focusedWindow.id), visibility.isHiddenByAxis {
             hide(reason: "focused window is \(visibility.logName) #\(focusedWindow.id)")
@@ -386,6 +392,10 @@ class BorderManager: ObservableObject {
             scheduleUpdateBorder()
             return
         case .frame(let frame):
+            if IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(frame) {
+                hide(reason: "window moved to ignored display")
+                return
+            }
             newFrame = frame
         }
 

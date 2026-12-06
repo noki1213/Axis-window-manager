@@ -175,7 +175,8 @@ class WorkspacePeekManager {
 	/// Since preferring it as-is would make it show up on a different monitor,
 	/// Only use it when the mouse is actually on that monitor right now
 	private func targetScreen() -> NSScreen? {
-		if let cursorScreen = TilingEngine.shared.cursorScreen {
+		if let cursorScreen = TilingEngine.shared.cursorScreen,
+		   !IgnoredDisplaysStore.shared.isIgnored(cursorScreen) {
 			let mouseLocation = NSEvent.mouseLocation
 			if cursorScreen.frame.contains(mouseLocation) {
 				return cursorScreen

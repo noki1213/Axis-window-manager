@@ -36,6 +36,18 @@ nonisolated enum SettingsValue {
 		return (list, nil)
 	}
 
+	/// Trims whitespace from each string, drops empty entries and removes duplicates in order.
+	static func normalizedStrings(_ list: [String]) -> [String] {
+		var seen = Set<String>()
+		var result: [String] = []
+		for item in list {
+			let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+			result.append(trimmed)
+		}
+		return result
+	}
+
 	private static func format(_ value: Double) -> String {
 		value == value.rounded() ? String(Int(value)) : String(value)
 	}
