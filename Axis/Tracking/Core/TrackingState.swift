@@ -59,6 +59,8 @@ nonisolated struct TrackingState: Equatable, Sendable {
 	/// Destroyed and terminated signals that arrived during a barrier.
 	var pendingDuringBarrier: [PendingSignal] = []
 	var tombstones = TombstoneSet()
+	/// Ids the last on-screen snapshot of the window server showed.
+	var serverOnScreen: Set<WindowID> = []
 	/// Windows the saved layout had tiled, with the process that owned them and, for those not yet
 	/// seen, their place in the saved columns. A stacked column leaves a tiled window small enough
 	/// to look like a dialog; the process check keeps a recycled id of another process out.
@@ -366,7 +368,7 @@ nonisolated extension TrackingState {
 		relaunchTiled[id] = nil
 		// A window moved onto an ignored display is still alive and must be re-admitted if it returns.
 		if reason != .ignoredDisplay {
-			tombstones.insert(id)
+			tombstones.insert(id, at: now)
 		}
 		if focus.current == id {
 			focus.current = nil

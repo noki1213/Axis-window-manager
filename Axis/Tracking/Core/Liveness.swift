@@ -75,6 +75,9 @@ nonisolated enum LivenessTiming {
 	/// and how long after the launch to keep trying.
 	static let launchBackoff: [TimeInterval] = [0.3, 1, 2, 4]
 	static let launchWindow: TimeInterval = 10
+	/// A retired window shown on screen again this long after its retirement counts as reopened
+	/// (shorter than this, the close may still be under way).
+	static let reopenGrace: TimeInterval = 1
 	/// New windows count as created until a complete scan at least this long after the app's
 	/// created signal, in case the first scan ran before the window was listed.
 	static let createdGrace: TimeInterval = 0.5
@@ -119,6 +122,7 @@ nonisolated extension TrackingState {
 		case .onScreen:
 			covered = records.keys.sorted()
 			isProbe = false
+			serverOnScreen = Set(snapshot.windows.keys)
 		case .ids(let ids):
 			covered = ids.filter { records[$0] != nil }.sorted()
 			isProbe = true
@@ -238,6 +242,7 @@ nonisolated extension TrackingState {
 			break
 		}
 
+		livenessReviveReopened(result.windows, pid: pid, now: now)
 		// Facts naming a retired window are stale: the Accessibility API can list a window for a
 		// moment after it closed.
 		var listed: [WindowFacts] = []
@@ -396,6 +401,20 @@ nonisolated extension TrackingState {
 
 	/// Where the windows a scan finds for the first time come from: the startup scan, a creation
 	/// the app signalled, or anything else.
+	/// Some apps keep a closed window and show the same window again when it is reopened (the
+	/// window server keeps its id). A tombstoned window its app lists while the window server
+	/// shows it on screen, a while after it was retired, is such a window: its tombstone is lifted
+	/// so it is admitted again.
+	private mutating func livenessReviveReopened(_ windows: [WindowFacts], pid: PID, now: Time) {
+		for facts in windows where facts.pid == pid && serverOnScreen.contains(facts.id) {
+			guard let retiredAt = tombstones.time(of: facts.id),
+			      LivenessTiming.elapsed(from: retiredAt, to: now, atLeast: LivenessTiming.reopenGrace) else { continue }
+			tombstones.remove(facts.id)
+			let name = apps[pid].map { Self.livenessAppName($0) } ?? "pid \(pid)"
+			log("track: revive #\(facts.id) of \(name) (shown again after it was closed)")
+		}
+	}
+
 	private func livenessAdmissionSource(for pid: PID) -> AdmissionSource {
 		if livenessState.liftPending && livenessState.barrierReasons.contains(.starting) {
 			return .startup

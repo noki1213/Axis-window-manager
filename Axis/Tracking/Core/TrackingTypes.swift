@@ -896,37 +896,68 @@ nonisolated struct AppState: Equatable, Sendable {
 
 // MARK: - Liveness bookkeeping
 
-/// Ids of retired windows. Facts that name one are ignored: the Accessibility API can keep
-/// listing a window for a moment after it closed. Bounded; the oldest ids are forgotten first.
+/// Ids of retired windows, with the time each was retired. Facts that name one are ignored: the
+/// Accessibility API can keep listing a window for a moment after it closed. Bounded; the oldest
+/// ids are forgotten first.
 nonisolated struct TombstoneSet: Equatable, Sendable {
 	static let defaultCapacity = 4096
 
+	private struct Entry: Equatable, Sendable {
+		var time: Time
+		/// Matches the ring slot written for this entry; an older slot of the same id is stale.
+		var serial: Int
+	}
+
 	let capacity: Int
-	private(set) var ids: Set<WindowID> = []
-	/// Ring buffer of ids in insertion order; `next` is the slot written next (the oldest once full).
-	private var ring: [WindowID] = []
+	private var entries: [WindowID: Entry] = [:]
+	/// Ring buffer of (id, serial) in insertion order; `next` is the slot written next (the oldest
+	/// once full).
+	private var ring: [(id: WindowID, serial: Int)] = []
 	private var next = 0
+	private var serial = 0
 
 	init(capacity: Int = TombstoneSet.defaultCapacity) {
 		self.capacity = max(1, capacity)
 	}
 
-	var count: Int { ids.count }
-
-	func contains(_ id: WindowID) -> Bool {
-		ids.contains(id)
+	static func == (lhs: TombstoneSet, rhs: TombstoneSet) -> Bool {
+		lhs.capacity == rhs.capacity && lhs.entries == rhs.entries
 	}
 
-	mutating func insert(_ id: WindowID) {
-		guard !ids.contains(id) else { return }
+	var ids: Set<WindowID> { Set(entries.keys) }
+
+	var count: Int { entries.count }
+
+	func contains(_ id: WindowID) -> Bool {
+		entries[id] != nil
+	}
+
+	/// When `id` was tombstoned, nil when it is not.
+	func time(of id: WindowID) -> Time? {
+		entries[id]?.time
+	}
+
+	mutating func insert(_ id: WindowID, at time: Time = 0) {
+		guard entries[id] == nil else { return }
+		serial += 1
+		let slot = (id: id, serial: serial)
 		if ring.count < capacity {
-			ring.append(id)
+			ring.append(slot)
 		} else {
-			ids.remove(ring[next])
-			ring[next] = id
+			let forgotten = ring[next]
+			if entries[forgotten.id]?.serial == forgotten.serial {
+				entries[forgotten.id] = nil
+			}
+			ring[next] = slot
 			next = (next + 1) % capacity
 		}
-		ids.insert(id)
+		entries[id] = Entry(time: time, serial: serial)
+	}
+
+	/// Lifts the tombstone of a window that turned out to be alive. Its ring slot goes stale and
+	/// is skipped when it comes round.
+	mutating func remove(_ id: WindowID) {
+		entries[id] = nil
 	}
 }
 

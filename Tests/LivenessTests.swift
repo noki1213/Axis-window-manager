@@ -436,6 +436,56 @@ private let tombstoneTests: [TestCase] = [
 		expectEqual(state.records[1], nil)
 		expectInvariants(state)
 	},
+
+	TestCase("closed window its app shows again under the same id is admitted again") {
+		var state = testState()
+		let ws = state.testActive()
+		state.testSetColumns(ws, [[1]])
+
+		state.retire(1, reason: .destroyed, now: 10.0)
+
+		let frame = CGRect(x: 10, y: 10, width: 800, height: 600)
+		let window = ServerWindow(id: 1, pid: 100, bounds: frame, layer: 0, alpha: 1, isOnScreen: true)
+		state.ingestServer(ServerSnapshot([window], takenAt: 20.0))
+		let facts = WindowFacts(id: 1, pid: 100, title: "Reopened", frame: frame)
+		state.ingestScan(pid: 100, result: .complete([facts]), serverHas: [1], now: 20.0)
+
+		expect(!state.tombstones.contains(1), "tombstone must be lifted")
+		expectEqual(state.records[1]?.placement, .tiled)
+		expectInvariants(state)
+	},
+
+	TestCase("retired window still on screen right after it closed stays tombstoned") {
+		var state = testState()
+		let ws = state.testActive()
+		state.testSetColumns(ws, [[1]])
+
+		state.retire(1, reason: .destroyed, now: 10.0)
+
+		let frame = CGRect(x: 10, y: 10, width: 800, height: 600)
+		let window = ServerWindow(id: 1, pid: 100, bounds: frame, layer: 0, alpha: 1, isOnScreen: true)
+		state.ingestServer(ServerSnapshot([window], takenAt: 10.2))
+		let facts = WindowFacts(id: 1, pid: 100, title: "Closing", frame: frame)
+		state.ingestScan(pid: 100, result: .complete([facts]), serverHas: [1], now: 10.2)
+
+		expect(state.tombstones.contains(1), "a closing window must stay tombstoned")
+		expectEqual(state.records[1], nil)
+		expectInvariants(state)
+	},
+
+	TestCase("lifted tombstone does not evict the id when its old ring slot comes round") {
+		var set = TombstoneSet(capacity: 3)
+		set.insert(1, at: 1)
+		set.remove(1)
+		set.insert(1, at: 2)
+		set.insert(2, at: 3)
+		set.insert(3, at: 4)
+		// The stale slot of the first insert came round: 1 is kept with its second time.
+		expectEqual(set.ids, [1, 2, 3])
+		expectEqual(set.time(of: 1), 2)
+		set.insert(4, at: 5)
+		expectEqual(set.ids, [2, 3, 4])
+	},
 ]
 
 // MARK: - Window-server ghosts and probe candidates
