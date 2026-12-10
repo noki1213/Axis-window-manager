@@ -45,6 +45,9 @@ nonisolated enum Classifier {
 		// reports a non-standard subrole.
 		guard isStandard || facts.hasCloseButton || isUnmanagedKind else { return .ignore }
 		if isUnmanagedKind {
+			// A dialog or floating panel with neither a title nor a close button is typically
+			// an internal helper (e.g. a toolkit sidebar pane) rather than a user-facing window.
+			guard !facts.title.isEmpty || facts.hasCloseButton else { return .ignore }
 			return .unmanaged
 		}
 		if let bundleID, floatingApps.contains(bundleID) {

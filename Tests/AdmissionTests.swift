@@ -73,6 +73,28 @@ private let classifierTests: [TestCase] = [
 		expectEqual(result, .tiled)
 	},
 
+	TestCase("untitled dialog or panel without close button is ignored as an internal helper") {
+		for subrole in [AXNames.dialogSubrole, AXNames.systemDialogSubrole, AXNames.floatingWindowSubrole] {
+			let facts = WindowFacts(
+				id: 1, pid: 100, role: AXNames.windowRole, subrole: subrole,
+				title: "", frame: CGRect(x: 0, y: 0, width: 300, height: 1000), hasCloseButton: false)
+			expectEqual(Classifier.classify(facts, bundleID: "com.test.app", floatingApps: [], relaunchTiled: []),
+				.ignore, "\(subrole) without title or close button")
+		}
+		// A titled dialog is still unmanaged.
+		let titled = WindowFacts(
+			id: 2, pid: 100, role: AXNames.windowRole, subrole: AXNames.dialogSubrole,
+			title: "Save", frame: CGRect(x: 0, y: 0, width: 600, height: 400), hasCloseButton: false)
+		expectEqual(Classifier.classify(titled, bundleID: "com.test.app", floatingApps: [], relaunchTiled: []),
+			.unmanaged, "titled dialog without close button")
+		// A dialog with a close button but no title is still unmanaged.
+		let closeable = WindowFacts(
+			id: 3, pid: 100, role: AXNames.windowRole, subrole: AXNames.dialogSubrole,
+			title: "", frame: CGRect(x: 0, y: 0, width: 600, height: 400), hasCloseButton: true)
+		expectEqual(Classifier.classify(closeable, bundleID: "com.test.app", floatingApps: [], relaunchTiled: []),
+			.unmanaged, "untitled dialog with close button")
+	},
+
 	TestCase("dialog and floating subroles are classified as unmanaged") {
 		let dialogFacts = WindowFacts(
 			id: 1, pid: 100, role: AXNames.windowRole, subrole: AXNames.dialogSubrole,
