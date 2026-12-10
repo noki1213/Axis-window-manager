@@ -24,13 +24,13 @@ let admissionTests: [TestCase] = classifierTests
 // MARK: - Window classification
 
 private let classifierTests: [TestCase] = [
-	TestCase("borderless panels are distinguished from standard windows and dialogs") {
+	TestCase("panel-like windows are distinguished from standard windows and dialogs") {
 		expect(!WindowKind.isPanel(subrole: AXNames.standardWindowSubrole, hasCloseButton: false),
-			"standard windows remain eligible for a focus border")
+			"standard windows are not panels")
 		expect(!WindowKind.isPanel(subrole: AXNames.dialogSubrole, hasCloseButton: false),
-			"dialogs remain eligible for a focus border")
+			"dialogs are not panels")
 		expect(WindowKind.isPanel(subrole: AXNames.floatingWindowSubrole, hasCloseButton: false),
-			"borderless panels are excluded from the focus border")
+			"borderless panels are recognized")
 		expect(!WindowKind.isPanel(subrole: AXNames.floatingWindowSubrole, hasCloseButton: true),
 			"a close button identifies a real window")
 	},

@@ -120,6 +120,11 @@ nonisolated enum BorderRules {
 	/// window (50 ms apart, so focus gets about 0.3 s to arrive).
 	static let expectationRetries = 6
 
+	/// Whether the window server says a window is visible enough to receive a focus border.
+	static func isVisible(alpha: Double, isOnScreen: Bool) -> Bool {
+		isOnScreen && alpha > 0
+	}
+
 	/// Whether to go on waiting for focus to reach `expected`. An app that did not answer is not
 	/// asked again: every read of it takes the whole timeout.
 	static func waitsForFocus(focused: CGWindowID?, expected: CGWindowID, retryCount: Int, appAnswered: Bool) -> Bool {

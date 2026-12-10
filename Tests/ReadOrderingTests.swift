@@ -190,6 +190,11 @@ let readOrderingTests: [TestCase] = [
 
 	// MARK: Border
 
+	TestCase("a focus border waits for a window to be on screen and nontransparent") {
+		expect(!BorderRules.isVisible(alpha: 0, isOnScreen: true), "a transparent window")
+		expect(!BorderRules.isVisible(alpha: 1, isOnScreen: false), "a window absent from the on-screen list")
+		expect(BorderRules.isVisible(alpha: 0.01, isOnScreen: true), "a visible window")
+	},
 	TestCase("the border waits while focus has not reached the expected window") {
 		expect(BorderRules.waitsForFocus(focused: 5, expected: 7, retryCount: 0, appAnswered: true), "another window")
 		expect(BorderRules.waitsForFocus(focused: nil, expected: 7, retryCount: 5, appAnswered: true), "no focused window")

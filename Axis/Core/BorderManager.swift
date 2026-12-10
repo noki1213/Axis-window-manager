@@ -39,7 +39,8 @@ class BorderManager: ObservableObject {
     private let padding: CGFloat = 10.0 // Border padding
     private let animationDuration: TimeInterval = 0.24 // Slide animation duration
 
-    /// Apps whose standard windows don't get a border.
+    /// Apps that don't get a border.
+    /// Empty, so popups get a border too. Add an app's bundle ID here to leave its windows without one.
     private let borderExcludedBundleIds: Set<String> = []
 
     /// System overlays, like notification banners and Control Center, that temporarily steal the frontmost position but have no focus window of their own.
@@ -67,6 +68,13 @@ class BorderManager: ObservableObject {
     /// Goes up whenever the border is placed or hidden: a frame read that was under way belongs
     /// to the placement before, and is dropped when it comes back
     private var placementCount = 0
+    private struct PendingVisibility {
+        let windowID: CGWindowID
+        let pid: pid_t
+        let deadline: TimeInterval
+    }
+    private var pendingVisibility: PendingVisibility?
+    private static let visibilityWaitDuration: TimeInterval = 2
 
     /// Whether to draw the border dashed. Since the border window is recreated on every focus move,
     /// State is held here and reflected in the view both at creation and on switches
@@ -232,11 +240,6 @@ class BorderManager: ObservableObject {
             return
         }
 
-        if WindowKind.isPanel(subrole: focusedWindow.subrole, hasCloseButton: focusedWindow.hasCloseButton) {
-            hide(reason: "focused window is a panel #\(focusedWindow.id)")
-            return
-        }
-
         // Don't show the border on windows on ignored displays
         if IgnoredDisplaysStore.shared.isAXRectOnIgnoredScreen(focusedWindow.frame) {
             hide(reason: "focused window on ignored display #\(focusedWindow.id)")
@@ -248,6 +251,19 @@ class BorderManager: ObservableObject {
             hide(reason: "focused window is \(visibility.logName) #\(focusedWindow.id)")
             return
         }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let deadline = pendingVisibility.flatMap { $0.windowID == focusedWindow.id ? $0.deadline : nil }
+            ?? now + Self.visibilityWaitDuration
+        guard isWindowVisible(focusedWindow.id) else {
+            hide(reason: "focused window is not visible")
+            pendingVisibility = PendingVisibility(
+                windowID: focusedWindow.id,
+                pid: focusedWindow.app.processIdentifier,
+                deadline: deadline)
+            return
+        }
+        pendingVisibility = nil
         
         let windowChanged = (currentWindowID != focusedWindow.id)
         let rawFrame = BorderRules.frame(forFocused: focusedWindow.id, ownFrame: focusedWindow.frame, requested: requested)
@@ -314,6 +330,7 @@ class BorderManager: ObservableObject {
         if missionControlActive != isInMissionControl {
             isInMissionControl = missionControlActive
             if isInMissionControl {
+                pendingVisibility = nil
                 // Mission Control starts → hide the border
                 PerfLog.event("border: hidden (mission control started)")
                 borderWindow?.orderOut(nil)
@@ -343,6 +360,20 @@ class BorderManager: ObservableObject {
         if frontmostPID != lastFrontmostPID {
             lastFrontmostPID = frontmostPID
             scheduleUpdateBorder()
+            return
+        }
+
+        if let pending = pendingVisibility {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now < pending.deadline, frontmostPID == pending.pid else {
+                pendingVisibility = nil
+                return
+            }
+            guard !updateRequests.isServing, updateRequests.waiting.isEmpty else { return }
+            if isWindowVisible(pending.windowID) {
+                pendingVisibility = nil
+                scheduleUpdateBorder()
+            }
             return
         }
 
@@ -438,6 +469,12 @@ class BorderManager: ObservableObject {
             height: cocoaFrame.height + (padding * 2)
         )
     }
+
+    private func isWindowVisible(_ id: CGWindowID) -> Bool {
+        let snapshot = ServerProbe.onScreen(now: ProcessInfo.processInfo.systemUptime)
+        guard let window = snapshot.windows[id] else { return false }
+        return BorderRules.isVisible(alpha: window.alpha, isOnScreen: window.isOnScreen)
+    }
     
     /// Called when the focused window changed without the frontmost app changing (another window
     /// of the same app), which the activation notification and the frontmost check miss.
@@ -455,6 +492,7 @@ class BorderManager: ObservableObject {
     }
 
     private func hide(reason: String) {
+        pendingVisibility = nil
         if borderWindow?.isVisible == true {
             PerfLog.event("border: hidden (\(reason), was on #\(currentWindowID.map(String.init) ?? "-"))")
         }
