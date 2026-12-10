@@ -39,8 +39,7 @@ class BorderManager: ObservableObject {
     private let padding: CGFloat = 10.0 // Border padding
     private let animationDuration: TimeInterval = 0.24 // Slide animation duration
 
-    /// Apps that don't get a border.
-    /// Empty, so popups get a border too. Add an app's bundle ID here to leave its windows without one.
+    /// Apps whose standard windows don't get a border.
     private let borderExcludedBundleIds: Set<String> = []
 
     /// System overlays, like notification banners and Control Center, that temporarily steal the frontmost position but have no focus window of their own.
@@ -230,6 +229,11 @@ class BorderManager: ObservableObject {
         if let bundleId = focusedWindow.app.bundleIdentifier,
            borderExcludedBundleIds.contains(bundleId) {
             hide(reason: "excluded app \(bundleId)")
+            return
+        }
+
+        if WindowKind.isPanel(subrole: focusedWindow.subrole, hasCloseButton: focusedWindow.hasCloseButton) {
+            hide(reason: "focused window is a panel #\(focusedWindow.id)")
             return
         }
 

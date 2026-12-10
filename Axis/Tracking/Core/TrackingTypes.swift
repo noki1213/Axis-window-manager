@@ -63,6 +63,14 @@ nonisolated enum AXNames {
 	static let floatingWindowSubrole = "AXFloatingWindow"
 }
 
+nonisolated enum WindowKind {
+	static func isPanel(subrole: String?, hasCloseButton: Bool) -> Bool {
+		subrole != AXNames.standardWindowSubrole
+			&& subrole != AXNames.dialogSubrole
+			&& !hasCloseButton
+	}
+}
+
 /// Raw AXError values the core reasons about (same numbers as the Accessibility framework).
 nonisolated enum AXErrorCode {
 	static let failure: Int32 = -25200

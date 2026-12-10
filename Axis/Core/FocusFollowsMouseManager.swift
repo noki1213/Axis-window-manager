@@ -436,9 +436,6 @@ class FocusFollowsMouseManager: ObservableObject {
 	/// cannot tell a passive HUD from a panel the user types into (a launcher, a file picker); whether
 	/// it holds focus in its own app right now tells them apart
 	private static func looksLikePanel(_ window: WindowInfo) -> Bool {
-		if window.subrole == kAXStandardWindowSubrole as String { return false }
-		if window.subrole == kAXDialogSubrole as String { return false }
-		if window.hasCloseButton { return false }
-		return true
+		WindowKind.isPanel(subrole: window.subrole, hasCloseButton: window.hasCloseButton)
 	}
 }
