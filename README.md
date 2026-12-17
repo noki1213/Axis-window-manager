@@ -214,18 +214,9 @@ if command -v open-aside >/dev/null; then open-aside "$APP"; else open "$APP"; f
 
 1. Download the `.zip` from the [Releases](https://github.com/noki1213/Axis-window-manager/releases) page.
 2. Unzip it and move `Axis.app` into your Applications folder.
-3. Open it. **macOS will refuse the first time** — see below.
+3. Open it. macOS asks once to confirm opening an app downloaded from the internet; click **Open**.
 
-Axis is not notarized by Apple, because notarization requires a paid Apple Developer Program membership that I do not have. macOS therefore treats it as coming from an unidentified developer and blocks the first launch. This is expected, and you have two ways past it:
-
-- Open System Settings → Privacy & Security, scroll to the bottom, and click **Open Anyway** next to the Axis message. Then open the app again.
-- Or clear the quarantine flag from the terminal, then open it normally:
-
-  ```sh
-  xattr -cr /Applications/Axis.app
-  ```
-
-Only the first launch is affected. If you would rather not rely on a binary from a stranger, build it yourself instead.
+The app is signed with a Developer ID and notarized by Apple.
 
 ### Build from source
 
@@ -467,18 +458,9 @@ if command -v open-aside >/dev/null; then open-aside "$APP"; else open "$APP"; f
 
 1. [Releases](https://github.com/noki1213/Axis-window-manager/releases) から `.zip` をダウンロードします。
 2. 展開して、`Axis.app` をアプリケーションフォルダに入れます。
-3. 開きます。**初回は macOS に拒否されます**（下記参照）。
+3. 開きます。インターネットからダウンロードしたアプリを開くかの確認が一度だけ出るので、**開く** をクリックします。
 
-Axis は Apple の公証（notarization）を受けていません。公証には有料の Apple Developer Program のメンバーシップが必要で、私が持っていないためです。そのため macOS は「開発元が未確認のアプリ」として初回起動をブロックします。これは想定どおりの動作で、通す方法が2つあります。
-
-- システム設定 → プライバシーとセキュリティ を開き、一番下までスクロールして、Axis についてのメッセージの横にある **このまま開く** をクリックします。そのあともう一度アプリを開いてください。
-- またはターミナルで隔離属性を外してから、普通に開きます。
-
-  ```sh
-  xattr -cr /Applications/Axis.app
-  ```
-
-影響があるのは初回だけです。知らない人が作ったバイナリを実行したくない場合は、自分でビルドしてください。
+アプリは Developer ID で署名され、Apple の公証（notarization）を受けています。
 
 ### ソースからビルドする
 
